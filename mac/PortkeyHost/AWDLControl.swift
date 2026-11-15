@@ -1,11 +1,18 @@
 import Foundation
+import ServiceManagement
 
-/// Talks to the optional root helper `portkeyd` (installed separately) that takes AWDL down while a session is live.
+/// Talks to the optional root helper `portkeyd` (bundled in the app, registered with SMAppService from Settings)
+/// that takes AWDL down while a session is live.
 /// Protocol: connect to the socket, send "awdl-off\n"; the daemon brings awdl0 back up when we send "awdl-restore\n"
 /// or when this connection closes (so a crash can't leave AirDrop/Universal Control off).
 final class AWDLControl: @unchecked Sendable {
     static let socketPath = "/var/run/portkeyd.sock"
     static var isInstalled: Bool { FileManager.default.fileExists(atPath: socketPath) }
+
+    // registration of the bundled daemon (Contents/Library/LaunchDaemons/local.portkey.portkeyd.plist)
+    static let service = SMAppService.daemon(plistName: "local.portkey.portkeyd.plist")
+    static func register() throws { try service.register() }
+    static func unregister() throws { try service.unregister() }
     private var fd: Int32 = -1
 
     /// Returns false when the daemon isn't installed or refused.

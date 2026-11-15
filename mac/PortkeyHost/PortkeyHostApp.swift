@@ -9,21 +9,13 @@ struct PortkeyHostApp: App {
         MenuBarExtra {
             MenuPopover().environmentObject(host).environmentObject(host.pairing)
         } label: {
-            Image(systemName: menuIcon)
+            if case .error = host.status { Image(systemName: "exclamationmark.triangle") }
+            else { Image("MenuBarGlyph").renderingMode(.template).opacity(host.status == .off ? 0.45 : 1) }
         }
         .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView().environmentObject(host).environmentObject(host.pairing)
-        }
-    }
-
-    private var menuIcon: String {
-        switch host.status {
-        case .live: return "iphone.and.arrow.forward"
-        case .error: return "exclamationmark.triangle"
-        case .off: return "rectangle.on.rectangle.slash"
-        default: return "rectangle.on.rectangle"
         }
     }
 }
@@ -163,15 +155,49 @@ struct GeneralSettings: View {
             Section("While a phone is connected") {
                 LabeledContent("Display", value: "Mirror — the Mac renders at the phone's size")
                 Toggle("Turn off AWDL (AirDrop, Universal Control) for smoother video", isOn: $host.awdlOffDuringSession)
-                if !AWDLControl.isInstalled {
-                    Text("Needs the small helper service: run mac/portkeyd/install.sh once (asks for your password).")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                if host.awdlOffDuringSession { HelperRow() }
                 Text("The Mac stays awake during a session. The screen is restored when the phone disconnects.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Status and install/remove for the bundled `portkeyd` helper (needs an admin's one-time approval in System Settings).
+struct HelperRow: View {
+    @State private var status = AWDLControl.service.status
+    @State private var running = AWDLControl.isInstalled
+    @State private var error = ""
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Helper service")
+                Text(caption).font(.caption).foregroundStyle(error.isEmpty ? Color.secondary : Color.red)
+            }
+            Spacer()
+            switch status {
+            case .enabled: Button("Remove") { act { try AWDLControl.unregister() } }
+            case .requiresApproval: Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+            default: Button("Install") { act { try AWDLControl.register() } }
+            }
+        }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in refresh() }
+    }
+    private var caption: String {
+        if !error.isEmpty { return error }
+        switch status {
+        case .enabled: return running ? "On. AWDL is switched off only while a phone is connected." : "Approved; starting…"
+        case .requiresApproval: return "Approve “Portkey Host” under Login Items & Extensions › Allow in the Background."
+        case .notFound: return "Not found in the app bundle."
+        default: return "Not installed. Needs your approval once (admin password)."
+        }
+    }
+    private func refresh() { status = AWDLControl.service.status; running = AWDLControl.isInstalled }
+    private func act(_ f: () throws -> Void) {
+        do { try f(); error = "" } catch { self.error = error.localizedDescription }
+        refresh()
+        if status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 }
 

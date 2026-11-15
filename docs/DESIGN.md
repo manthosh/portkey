@@ -63,6 +63,11 @@ a LaunchAgent with `LimitLoadToSessionType = [Aqua, LoginWindow]`).
 
 Build order: menu bar app + display helper first (unlocked path), daemon + login-window agent second.
 
+Install: `mac/package.sh` builds `mac/dist/Portkey.dmg`; drag Portkey Host to Applications. `portkeyd` ships inside the app
+(`Contents/MacOS/portkeyd`, `Contents/Library/LaunchDaemons/local.portkey.portkeyd.plist`) and is registered from
+Settings with `SMAppService.daemon` (one admin approval under Login Items & Extensions). It serves only the console user.
+`mac/portkeyd/install.sh` is a fallback if macOS refuses to register a self-signed daemon (untested yet).
+
 Permissions: Screen Recording, Accessibility, Local Network. Sign with a local self-signed certificate so TCC grants survive rebuilds.
 
 ## Media and transport

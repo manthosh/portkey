@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Portkey Host (Mac) app icon, direction G2: the keyhole. macOS icon grid: 824 px body, 100 px margin. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3730A3"/><stop offset="1" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.36" r="0.62">
+      <stop offset="0" stop-color="#FFFBEB"/><stop offset="0.28" stop-color="#FCD34D"/>
+      <stop offset="0.7" stop-color="#F59E0B"/><stop offset="1" stop-color="#B45309"/>
+    </radialGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#shadow)"/>
+  <g fill="none" stroke="#E0E7FF" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="192" y="236" width="640" height="448" rx="44" fill="#1E1B4B" stroke-width="38"/>
+    <path d="M452 706 L430 784 M572 706 L594 784 M392 794 H632" stroke-width="34"/>
+  </g>
+  <g transform="translate(174.1 115.6) scale(0.66)">
+    <path d="M512 290 A150 150 0 0 1 594 565.6 L618 742 Q622 768 596 768 H428 Q402 768 406 742 L430 565.6 A150 150 0 0 1 512 290 Z" fill="url(#glow)"/>
+    <circle cx="512" cy="440" r="22" fill="#FFFFFF"/>
+  </g>
+</svg>

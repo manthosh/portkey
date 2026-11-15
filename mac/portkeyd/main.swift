@@ -1,15 +1,24 @@
 // portkeyd — tiny root helper for Portkey. Its only job: take awdl0 down while a phone session is live.
 //
-// Unix socket /var/run/portkeyd.sock, accepted only from the uid given as argv[1] (checked with getpeereid).
+// Unix socket /var/run/portkeyd.sock. A client is served only if its uid (getpeereid) is the user logged in at the console,
+// or the uid given as argv[1] when installed by hand (install.sh). Registered by Portkey Host via SMAppService
+// (Contents/Library/LaunchDaemons/local.portkey.portkeyd.plist inside the app).
 // Verbs (one per line): "awdl-off" → ifconfig awdl0 down, kept down (re-checked every 2 s) while that client stays connected;
 //                       "awdl-restore" → ifconfig awdl0 up. A disconnect also restores. On start, restores if a previous run
 //                       left it down (state file). Logs to /var/log/portkeyd.log.
 import Foundation
+import SystemConfiguration
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let socketPath = "/var/run/portkeyd.sock"
 let stateFile = "/var/run/portkeyd.awdl-down"
-let allowedUID: uid_t = CommandLine.arguments.count > 1 ? uid_t(CommandLine.arguments[1]) ?? 501 : 501
+let fixedUID: uid_t? = CommandLine.arguments.count > 1 ? uid_t(CommandLine.arguments[1]) : nil
+func consoleUID() -> uid_t? {
+    var uid: uid_t = 0
+    guard let user = SCDynamicStoreCopyConsoleUser(nil, &uid, nil) as String?, user != "loginwindow" else { return nil }
+    return uid
+}
+func allowed(_ uid: uid_t) -> Bool { if let f = fixedUID { return uid == f }; return uid == consoleUID() }
 func log(_ s: String) { print("\(ISO8601DateFormatter().string(from: Date())) \(s)") }
 
 func ifconfig(_ up: Bool) -> Bool {
@@ -52,7 +61,7 @@ guard withUnsafePointer(to: &addr, { $0.withMemoryRebound(to: sockaddr.self, cap
 else { log("bind failed: \(errno)"); exit(1) }
 chmod(socketPath, 0o666)               // anyone may connect; only allowedUID is served (getpeereid below)
 listen(server, 4)
-log("listening on \(socketPath) for uid \(allowedUID)")
+log("listening on \(socketPath) for \(fixedUID.map { "uid \($0)" } ?? "the console user")")
 
 let acceptQueue = DispatchQueue(label: "accept")
 acceptQueue.async {
@@ -60,7 +69,7 @@ acceptQueue.async {
         let c = accept(server, nil, nil)
         if c < 0 { continue }
         var uid: uid_t = 0, gid: gid_t = 0
-        guard getpeereid(c, &uid, &gid) == 0, uid == allowedUID else { log("refused uid \(uid)"); close(c); continue }
+        guard getpeereid(c, &uid, &gid) == 0, allowed(uid) else { log("refused uid \(uid)"); close(c); continue }
         var buf = [UInt8](repeating: 0, count: 256), line = ""
         while true {
             let n = read(c, &buf, buf.count)

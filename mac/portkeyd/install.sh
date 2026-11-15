@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs portkeyd (the AWDL helper for Portkey) as a root LaunchDaemon. Run from this folder: ./install.sh
+# Fallback only: installs portkeyd by hand if registering it from Portkey Host Settings is refused. Run: ./install.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 UID_ALLOWED=$(id -u)

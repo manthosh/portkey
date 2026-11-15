@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Portkey (iPhone) app icon, direction G1: the key. Full bleed: iOS applies its own corner mask. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3730A3"/><stop offset="1" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#F59E0B" stop-opacity="0.45"/><stop offset="1" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="240" y1="420" x2="800" y2="600">
+      <stop offset="0" stop-color="#FDE68A"/><stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <g transform="translate(-124.27 -124.27) scale(1.24272)">
+    <circle cx="362" cy="629" r="240" fill="url(#glow)"/>
+    <g transform="rotate(-38 512 512) translate(-8 0)" fill="none" stroke="url(#gold)" stroke-width="58" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M300 512 A30 30 0 0 1 360 512 A60 60 0 0 1 240 512 A90 90 0 0 1 420 512 L800 512"/>
+      <path d="M690 512 V600"/>
+      <path d="M770 512 V580"/>
+    </g>
+  </g>
+</svg>

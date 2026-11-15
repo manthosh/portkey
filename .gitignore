@@ -13,3 +13,5 @@ spikes/vdisplay/diag
 # spike/test logs: input logs record every key typed through the phone
 *.log
 Packages/*/.build/
+build-release/
+dist/

@@ -18,12 +18,24 @@ targets:
   PortkeyHost:
     type: application
     platform: macOS
-    sources: [PortkeyHost]
+    sources:
+      - path: PortkeyHost
+        excludes: ["LaunchDaemons/**"]
+      - path: PortkeyHost/LaunchDaemons/local.portkey.portkeyd.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchDaemons
     dependencies:
       - package: PortkeyKit
         product: PortkeyProtocol
       - package: PortkeyKit
         product: PortkeyTransport
+      - target: portkeyd
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
       - target: PortkeyDisplayHelper
         embed: true
         codeSign: true
@@ -35,6 +47,7 @@ targets:
         PRODUCT_NAME: Portkey Host
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_LSUIElement: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Portkey Host
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
         ENABLE_APP_SANDBOX: NO
@@ -46,4 +59,14 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.portkey.displayhelper
         SWIFT_OBJC_BRIDGING_HEADER: DisplayHelper/CGVirtualDisplay.h
+        SKIP_INSTALL: YES
+  portkeyd:
+    type: tool
+    platform: macOS
+    sources:
+      - path: portkeyd
+        excludes: ["*.sh"]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.portkey.portkeyd
         SKIP_INSTALL: YES
