@@ -22,3 +22,4 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connects to your Mac over your network or tailnet."
         INFOPLIST_KEY_CFBundleDisplayName: "Remote Mac"
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES

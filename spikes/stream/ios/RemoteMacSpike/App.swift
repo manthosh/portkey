@@ -11,12 +11,13 @@ struct RemoteMacSpikeApp: App {
 struct ContentView: View {
     @State private var host = UserDefaults.standard.string(forKey: "host") ?? "127.0.0.1:7878"
     @StateObject private var client = StreamClient()
+    @State private var scrollScale = UserDefaults.standard.object(forKey: "scrollScale") as? Double ?? 1.0
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
             if client.connected {
-                VideoView(layer: client.layer).ignoresSafeArea()
-                Text(client.stats).font(.system(size: 11, design: .monospaced)).padding(6)
+                InputHost(client: client).ignoresSafeArea()
+                Text(client.stats + (client.lastInput.isEmpty ? "" : "\n" + client.lastInput)).font(.system(size: 11, design: .monospaced)).padding(6)
                     .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6)).padding(8)
                     .onTapGesture(count: 2) { client.disconnect() }
             } else {
@@ -24,7 +25,16 @@ struct ContentView: View {
                     Text("Remote Mac spike").font(.title2.bold())
                     TextField("host:port", text: $host).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    Button("Connect") { UserDefaults.standard.set(host, forKey: "host"); client.connect(host) }
+                    HStack {
+                        Text("Scroll speed").font(.footnote)
+                        Slider(value: $scrollScale, in: 0.25...3, step: 0.25).frame(width: 180)
+                            .onChange(of: scrollScale) { _, v in UserDefaults.standard.set(v, forKey: "scrollScale") }
+                        Text(String(format: "%.2g×", scrollScale)).font(.footnote.monospacedDigit()).frame(width: 40)
+                    }
+                    Button("Connect") {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    UserDefaults.standard.set(host, forKey: "host"); client.connect(host)
+                }
                         .buttonStyle(.borderedProminent)
                     Text(client.status).font(.footnote).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -37,6 +47,18 @@ struct ContentView: View {
             }
         }
     }
+}
+
+struct InputHost: UIViewRepresentable {
+    let client: StreamClient
+    func makeUIView(context: Context) -> InputView {
+        let v = InputView(layer: client.layer)
+        v.send = { [weak client] t, d in client?.sendInput(t, d) }
+        v.videoSize = { [weak client] in client?.videoDims ?? .zero }
+        v.log = { [weak client] s in DispatchQueue.main.async { client?.lastInput = s } }
+        return v
+    }
+    func updateUIView(_ v: InputView, context: Context) {}
 }
 
 struct VideoView: UIViewRepresentable {
@@ -55,6 +77,9 @@ final class StreamClient: ObservableObject {
     @Published var connected = false
     @Published var status = "Not connected"
     @Published var stats = ""
+    @Published var lastInput = ""
+    var videoDims = CGSize.zero
+    func sendInput(_ type: UInt8, _ d: Data) { q.async { self.send(type, d) } }
     let layer = AVSampleBufferDisplayLayer()
     private var conn: NWConnection?
     private var format: CMVideoFormatDescription?
@@ -156,7 +181,10 @@ final class StreamClient: ObservableObject {
         let sizes = sets.map { $0.count }
         let st = CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: nil, parameterSetCount: sets.count, parameterSetPointers: ptrs,
                                                                      parameterSetSizes: sizes, nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &fd)
-        if st == noErr { format = fd }
+        if st == noErr, let fd {
+            format = fd
+            let d = CMVideoFormatDescriptionGetDimensions(fd); videoDims = CGSize(width: Int(d.width), height: Int(d.height))
+        }
     }
     private func frame(_ p: Data) {
         guard let fd = format, p.count > 13 else { return }

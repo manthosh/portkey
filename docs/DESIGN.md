@@ -45,7 +45,9 @@ In a Safari tab, Safari consumes ⌘+/⌘− and ⌘←/→, which is one reason
   - finger on glass (UITouch `.direct`): pinch = zoom the view, drag = pan, double-tap = fit ↔ 1:1;
   - touchpad (`.indirectPointer`): always goes to the Mac;
   - the viewport follows the Mac cursor near its edges.
-- Display modes on connect: Mirror main (default), Extra display, Phone only (later).
+- **Mirror mode is the only mode the user wants** (2026-11-15): during a session the phone-sized virtual display becomes main
+  and every real display mirrors it; on disconnect the real display is main again and mirroring is removed. Mirroring changes
+  only at session start/end (this Mac once panicked after repeated mirror/unmirror churn), never while locked.
 
 ## Processes on the Mac
 
@@ -84,6 +86,7 @@ Native SwiftUI + UIKit. VideoToolbox decode, Metal render.
 ## Open questions
 
 - Controls trigger in a session (long press / ⌘ Esc / handle).
+- AWDL (decided): the root daemon turns awdl0 off for the session and back on after; plus an adaptive jitter buffer on the phone.
 - Whether finger-on-glass and touchpad touches are separable in UIKit on the Duo (expected via `UITouch.type`; verify on device).
 - Minimum usable desktop width, in case a narrower folded mode is wanted later.
 - Capture behaviour at the lock screen from a LoginWindow agent on macOS 27.

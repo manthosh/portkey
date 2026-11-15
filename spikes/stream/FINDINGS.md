@@ -37,3 +37,22 @@ Gotchas found:
   with one brief blip (3 frames > 16 ms, max 49 ms) in 30 s. User: box looks smoother.
 - AWDL = AirDrop/AirPlay/Handoff/Universal Control/Sidecar channel hopping. Options: Mac on Ethernet; the root daemon turns
   awdl0 down only while a session is active and restores it after; adaptive jitter buffer on the phone as a fallback.
+
+## Input (2026-11-15, mirror mode, logs `host/run-in*.log`, phone console `phone-console*.log`)
+
+- Mirror mode works: virtual 951×669@2x display is main, real displays mirror it; restored on teardown (and on SIGTERM).
+- Host must run AppKit's event loop (`NSApp.nextEvent`/`sendEvent`) or its own window looks frozen.
+- Primary click from the Acer touchpad arrives as a *direct* touch at the cursor (radius ~44.5) even with
+  `UIApplicationSupportsIndirectInputEvents`; secondary click is a real `.indirectPointer` + `.secondary` button.
+  Treat a direct touch within 6 pt of the last hover point and radius > 30 as a left click → click / double / triple work.
+- GameController `GCKeyboard.keyChangedHandler` delivered nothing on the Duo and silenced UIKit presses → don't use it.
+- **iOS Full Keyboard Access swallows keys** (space activates the focused overlay; Tab/arrows/⌘ combos go to focus
+  navigation). With it off, `pressesBegan` gets letters, space, Shift and ⌘ (⌘ arrives as its own press → the 60 ms
+  ⌘-burst gesture detector is viable). Real app: no focusable elements on the session screen; warn if FKA is on.
+- Scroll: works with phases + phone-side momentum; user wants a speed setting (added: 0.25–3× slider).
+- Keys via UIKit `pressesBegan` (Full Keyboard Access off): letters, space, ⌘C/⌘V, ⌘Space (Spotlight), ⌃Tab, ⌃↑/⌃↓ all work.
+  System hotkeys (Mission Control ⌃↑, Spaces ⌃←/→) only fire if arrow events carry keypad + fn flags (0x200000|0x800000).
+- Pinch from the Acer touchpad = ⌘ + **keypad** +/− (HID 87/86) → send as ⌘= / ⌘−. 3-finger swipe: keyboard's ⌘← = fingers
+  left → map to ⌃→ (next Space), like a Mac trackpad.
+- **iOS swallows ⌘Tab entirely** (no Tab presses delivered while ⌘ is held). Workaround: ⌥Tab (the key next to ⌘) →
+  ⌘Tab on the Mac, ⌘ held until ⌥ is released. The Acer's bottom row in iOS mode is Mac-ordered: ctrl fn ⌥ ⌘ space ⌘ ⌥.

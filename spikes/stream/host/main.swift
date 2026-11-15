@@ -21,16 +21,48 @@ if ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLoc
 if !CGPreflightScreenCaptureAccess() { log("no Screen Recording permission"); _ = CGRequestScreenCaptureAccess(); exit(6) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+app.finishLaunching()
 let mainID = CGMainDisplayID()
 var vd: CGVirtualDisplay?
 var vid: CGDirectDisplayID = 0
 var armed = false
-func bad() -> Bool { CGMainDisplayID() != mainID || CGDisplayIsInMirrorSet(mainID) != 0 || (vid != 0 && CGDisplayIsInMirrorSet(vid) != 0) }
-func finish(_ why: String, _ code: Int32) -> Never { log("TEARDOWN: \(why)"); vd = nil; exit(code) }
+signal(SIGTERM, SIG_IGN); signal(SIGINT, SIG_IGN)
+let sigSources = [SIGTERM, SIGINT].map { sig -> DispatchSourceSignal in
+    let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    src.setEventHandler { finish("signal \(sig)", 0) }; src.resume(); return src
+}
+let mirrorMode = args.count > 10 && args[10] == "mirror"
+var mirrored = false
+func others() -> [CGDirectDisplayID] {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16); var n: UInt32 = 0
+    CGGetOnlineDisplayList(16, &ids, &n)
+    return ids.prefix(Int(n)).filter { $0 != vid }
+}
+func bad() -> Bool {
+    if mirrored {   // expected: virtual display is main and every real display mirrors it
+        return CGMainDisplayID() != vid || others().contains { CGDisplayMirrorsDisplay($0) != vid }
+    }
+    return CGMainDisplayID() != mainID || CGDisplayIsInMirrorSet(mainID) != 0 || (vid != 0 && CGDisplayIsInMirrorSet(vid) != 0)
+}
+func restoreLayout() {
+    guard mirrored else { return }
+    var c: CGDisplayConfigRef?; CGBeginDisplayConfiguration(&c)
+    for d in others() { CGConfigureDisplayMirrorOfDisplay(c, d, kCGNullDirectDisplay) }
+    CGConfigureDisplayOrigin(c, mainID, 0, 0)
+    CGConfigureDisplayOrigin(c, vid, Int32(CGDisplayBounds(mainID).width), 0)
+    log("restore (unmirror, real display main) → \(CGCompleteDisplayConfiguration(c, .forSession).rawValue)")
+    mirrored = false
+}
+func finish(_ why: String, _ code: Int32) -> Never {
+    log("TEARDOWN: \(why)")
+    if mirrored { restoreLayout(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8)) }
+    vd = nil; exit(code)
+}
 func pump(_ s: Double) {
     let t = CACurrentMediaTime()
     while CACurrentMediaTime() - t < s {
-        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        while let e = NSApp.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
         if armed && bad() { finish("watchdog: main display or mirroring changed", 2) }
     }
 }
@@ -74,26 +106,143 @@ guard let mode2x = pick else {
 do { var c: CGDisplayConfigRef?; CGBeginDisplayConfiguration(&c); CGConfigureDisplayWithDisplayMode(c, vid, mode2x, nil)
      log("select \(W)x\(H)@2x → \(CGCompleteDisplayConfiguration(c, .forSession).rawValue)") }
 pump(0.6)
+if mirrorMode {
+    var c: CGDisplayConfigRef?; CGBeginDisplayConfiguration(&c)
+    CGConfigureDisplayOrigin(c, vid, 0, 0)
+    for d in others() { CGConfigureDisplayMirrorOfDisplay(c, d, vid) }
+    let r = CGCompleteDisplayConfiguration(c, .forSession).rawValue
+    log("mirror mode: virtual display main, real displays mirror it → \(r)")
+    if r != 0 { finish("could not enter mirror mode", 10) }
+    armed = false; pump(1.0); mirrored = true; armed = true
+    if bad() { finish("mirror layout did not stick", 11) }
+}
 
-// ---------------- test content: moving box + millisecond clock ----------------
+// ---------------- test content ----------------
 guard let screen = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == vid })
 else { finish("no NSScreen for virtual display", 8) }
-let win = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
-win.level = .floating; win.backgroundColor = NSColor(calibratedRed: 0.13, green: 0.16, blue: 0.24, alpha: 1)
-win.contentView!.wantsLayer = true
-let box = CALayer(); box.backgroundColor = NSColor.systemOrange.cgColor; box.frame = CGRect(x: 40, y: 160, width: 120, height: 120)
-win.contentView!.layer!.addSublayer(box)
-let clock = CATextLayer(); clock.fontSize = 64; clock.foregroundColor = .white; clock.contentsScale = 2
-clock.font = NSFont.monospacedDigitSystemFont(ofSize: 64, weight: .medium)
-clock.frame = CGRect(x: 40, y: 330, width: 860, height: 80)
-win.contentView!.layer!.addSublayer(clock)
-win.setFrame(screen.frame, display: true); win.orderFrontRegardless()
-let anim = CABasicAnimation(keyPath: "position.x"); anim.fromValue = 100; anim.toValue = CGFloat(W) - 100
-anim.duration = 1.0; anim.autoreverses = true; anim.repeatCount = .infinity
-box.add(anim, forKey: "move")
-let clockFmt = DateFormatter(); clockFmt.dateFormat = "HH:mm:ss.SSS"
-Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in
-    CATransaction.begin(); CATransaction.setDisableActions(true); clock.string = clockFmt.string(from: Date()); CATransaction.commit()
+let inputMode = args.count > 8 && args[8] == "input"
+var keepAlive: [AnyObject] = []
+if inputMode {
+    // a real, editable, scrollable window to try clicking, typing, selecting, scrolling and right-click on
+    let w = NSWindow(contentRect: screen.visibleFrame.insetBy(dx: 30, dy: 30), styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                     backing: .buffered, defer: false, screen: screen)
+    w.title = "Remote Mac input test"; w.isReleasedWhenClosed = false
+    let sv = NSTextView.scrollableTextView()
+    let tv = sv.documentView as! NSTextView
+    tv.font = .systemFont(ofSize: 15); tv.isRichText = false; tv.allowsUndo = true
+    tv.string = "Type here. Try: click, double-click a word, drag to select, right-click, two-finger scroll, ⌘A ⌘C ⌘V ⌘Z, arrows.\n\n"
+        + (1...300).map { "Line \($0) — the quick brown fox jumps over the lazy dog." }.joined(separator: "\n")
+    w.contentView = sv
+    w.setFrame(screen.visibleFrame.insetBy(dx: 30, dy: 30), display: true)
+    w.makeKeyAndOrderFront(nil); w.makeFirstResponder(tv)
+    NSApp.activate(ignoringOtherApps: true)
+    keepAlive = [w]
+} else {
+    let win = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
+    win.level = .floating; win.backgroundColor = NSColor(calibratedRed: 0.13, green: 0.16, blue: 0.24, alpha: 1)
+    win.contentView!.wantsLayer = true
+    let box = CALayer(); box.backgroundColor = NSColor.systemOrange.cgColor; box.frame = CGRect(x: 40, y: 160, width: 120, height: 120)
+    win.contentView!.layer!.addSublayer(box)
+    let clock = CATextLayer(); clock.fontSize = 64; clock.foregroundColor = .white; clock.contentsScale = 2
+    clock.font = NSFont.monospacedDigitSystemFont(ofSize: 64, weight: .medium)
+    clock.frame = CGRect(x: 40, y: 330, width: 860, height: 80)
+    win.contentView!.layer!.addSublayer(clock)
+    win.setFrame(screen.frame, display: true); win.orderFrontRegardless()
+    let anim = CABasicAnimation(keyPath: "position.x"); anim.fromValue = 100; anim.toValue = CGFloat(W) - 100
+    anim.duration = 1.0; anim.autoreverses = true; anim.repeatCount = .infinity
+    box.add(anim, forKey: "move")
+    let clockFmt = DateFormatter(); clockFmt.dateFormat = "HH:mm:ss.SSS"
+    Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in
+        CATransaction.begin(); CATransaction.setDisableActions(true); clock.string = clockFmt.string(from: Date()); CATransaction.commit()
+    }
+    keepAlive = [win]
+}
+
+// ---------------- input injection ----------------
+let axTrusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+log("Accessibility (input injection): \(axTrusted ? "allowed" : "NOT allowed — allow it in System Settings, then run again")")
+let invertScroll = args.count > 9 && args[9] == "invert"
+final class Injector {
+    let src = CGEventSource(stateID: .hidSystemState)
+    var down = [false, false]
+    var lastDown: (t: CFTimeInterval, p: CGPoint, b: Int)?
+    var clicks = 1
+    var carry = CGPoint.zero
+    var counts: [String: Int] = [:]
+    func pt(_ x: Float, _ y: Float) -> CGPoint {
+        let b = CGDisplayBounds(vid)
+        return CGPoint(x: b.minX + CGFloat(x) * (b.width - 1), y: b.minY + CGFloat(y) * (b.height - 1))
+    }
+    func move(_ x: Float, _ y: Float) {
+        let p = pt(x, y)
+        let type: CGEventType = down[0] ? .leftMouseDragged : down[1] ? .rightMouseDragged : .mouseMoved
+        let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: down[1] && !down[0] ? .right : .left)
+        e?.post(tap: .cghidEventTap); counts["move", default: 0] += 1
+    }
+    func button(_ b: Int, _ isDown: Bool, _ x: Float, _ y: Float) {
+        let p = pt(x, y)
+        if isDown {
+            let now = CACurrentMediaTime()
+            if let l = lastDown, l.b == b, now - l.t < NSEvent.doubleClickInterval, hypot(l.p.x - p.x, l.p.y - p.y) < 5 { clicks += 1 } else { clicks = 1 }
+            lastDown = (now, p, b)
+        }
+        down[b] = isDown
+        let type: CGEventType = b == 0 ? (isDown ? .leftMouseDown : .leftMouseUp) : (isDown ? .rightMouseDown : .rightMouseUp)
+        let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: b == 0 ? .left : .right)
+        e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+        e?.post(tap: .cghidEventTap)
+        if isDown { log("\(b == 0 ? "left" : "right") click ×\(clicks)") }
+    }
+    func scroll(_ dx: Float, _ dy: Float, _ phase: UInt8) {
+        let sx = CGFloat(invertScroll ? -dx : dx) + carry.x, sy = CGFloat(invertScroll ? -dy : dy) + carry.y
+        let ix = sx.rounded(.towardZero), iy = sy.rounded(.towardZero)
+        carry = CGPoint(x: sx - ix, y: sy - iy)
+        guard let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: Int32(iy), wheel2: Int32(ix), wheel3: 0) else { return }
+        e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(sy))
+        e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(sx))
+        e.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(iy))
+        e.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(ix))
+        switch phase {                                     // CGScrollPhase / CGMomentumScrollPhase
+        case 1: e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1)
+        case 2: e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2)
+        case 3: e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 4); carry = .zero
+        case 4: e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 1)
+        case 5: e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2)
+        case 6: e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 3); carry = .zero
+        default: break
+        }
+        e.post(tap: .cghidEventTap); counts["scroll", default: 0] += 1
+    }
+    func key(_ code: UInt16, _ isDown: Bool, _ flags: UInt32) {
+        guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: isDown) else { return }
+        if (54...63).contains(code) { e.type = .flagsChanged }                // modifier keys travel as flagsChanged
+        var f = UInt64(flags)
+        // real keyboards mark arrows as keypad + fn keys and nav/F-keys as fn keys; system hotkeys (Mission Control ⌃↑,
+        // Spaces ⌃←/⌃→) only match with those bits set
+        if (123...126).contains(code) { f |= 0x200000 | 0x800000 }
+        if [115, 116, 117, 119, 121, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111].contains(code) { f |= 0x800000 }
+        e.flags = CGEventFlags(rawValue: f)
+        e.post(tap: .cghidEventTap)
+        if isDown { log(String(format: "key %d flags %06x", code, flags)) }
+    }
+}
+let injector = Injector()
+func f32(_ d: Data, _ o: Int) -> Float { Float(bitPattern: d.subdata(in: d.startIndex + o ..< d.startIndex + o + 4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }) }
+func handleInput(_ type: UInt8, _ p: Data) {
+    let b = p.startIndex
+    DispatchQueue.main.async {
+        switch type {
+        case 30 where p.count >= 8: injector.move(f32(p, 0), f32(p, 4))
+        case 31 where p.count >= 10: injector.button(Int(p[b]), p[b + 1] == 1, f32(p, 2), f32(p, 6))
+        case 32 where p.count >= 9: injector.scroll(f32(p, 0), f32(p, 4), p[b + 8])
+        case 33 where p.count >= 7:
+            let code = p.subdata(in: b ..< b + 2).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian }
+            let flags = p.subdata(in: b + 3 ..< b + 7).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
+            injector.key(code, p[b + 2] == 1, flags)
+        default: break
+        }
+    }
 }
 
 // ---------------- network ----------------
@@ -119,7 +268,9 @@ final class Link {
             c.receive(minimumIncompleteLength: len, maximumLength: len) { p, _, _, _ in
                 let p = p ?? Data()
                 let now = nanos()
-                if type == 10, p.count >= 4 {
+                if (30...33).contains(type) {
+                    handleInput(type, p)
+                } else if type == 10, p.count >= 4 {
                     let id = p.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
                     if let cap = self.captureTimes.removeValue(forKey: id) {
                         let ms = Double(now - cap) / 1e6 - (self.rttMs.isNaN ? 0 : self.rttMs / 2)
