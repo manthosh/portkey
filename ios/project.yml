@@ -1,0 +1,33 @@
+name: PortkeyPhone
+options:
+  bundleIdPrefix: dev.portkey
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  PortkeyKit:
+    path: ../Packages/PortkeyKit
+targets:
+  Portkey:
+    type: application
+    platform: iOS
+    sources: [Portkey]
+    dependencies:
+      - package: PortkeyKit
+        product: PortkeyProtocol
+      - package: PortkeyKit
+        product: PortkeyTransport
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.portkey.app
+        PRODUCT_NAME: Portkey
+        DEVELOPMENT_TEAM: ${PORTKEY_TEAM_ID}
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "Portkey"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connects to your Mac over your network or tailnet."

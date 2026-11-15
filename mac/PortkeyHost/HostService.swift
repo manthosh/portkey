@@ -1,0 +1,233 @@
+import AppKit
+import Combine
+import Network
+import PortkeyProtocol
+import PortkeyTransport
+
+/// Owns the listener and at most one phone session. Everything the UI shows comes from here.
+@MainActor
+final class HostService: ObservableObject {
+    enum Status: Equatable { case off, listening, connecting(String), live(String), error(String) }
+
+    @Published private(set) var status: Status = .off
+    @Published private(set) var stats = ""
+    @Published var lastEvent = ""
+    @Published var allowConnections: Bool { didSet { UserDefaults.standard.set(allowConnections, forKey: "allowConnections"); restartListener() } }
+    @Published var tailnetOnly: Bool { didSet { UserDefaults.standard.set(tailnetOnly, forKey: "tailnetOnly"); tailnetOnlyFlag = tailnetOnly } }
+    nonisolated(unsafe) private var tailnetOnlyFlag = true       // read from the network queue
+    @Published var awdlOffDuringSession: Bool { didSet { UserDefaults.standard.set(awdlOffDuringSession, forKey: "awdlOff") } }
+
+    let pairing: PairingStore
+    let port: UInt16 = 7878
+    private let identity: TLSIdentity?
+    private var listener: HostListener?
+    private var session: PhoneSession?
+
+    static var supportDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Portkey", isDirectory: true)
+    }
+
+    init() {
+        let d = UserDefaults.standard
+        allowConnections = d.object(forKey: "allowConnections") as? Bool ?? true
+        let tail = d.object(forKey: "tailnetOnly") as? Bool ?? true
+        tailnetOnly = tail
+        tailnetOnlyFlag = tail
+        awdlOffDuringSession = d.object(forKey: "awdlOff") as? Bool ?? true
+        pairing = PairingStore(directory: Self.supportDirectory)
+        identity = try? TLSIdentity.loadOrCreate(in: Self.supportDirectory)
+        restartListener()
+    }
+
+    var fingerprint: String { identity?.fingerprintHex ?? "" }
+
+    func restartListener() {
+        listener?.stop(); listener = nil
+        guard allowConnections else { session?.end("connections turned off"); status = .off; return }
+        guard let identity else { status = .error("Could not create the TLS identity"); print("no TLS identity"); return }
+        let l = HostListener(identity: identity)
+        l.allowPeer = { [weak self] ep in self?.peerAllowed(ep) ?? false }       // called on the network queue
+        l.onLog = { [weak self] s in print("listener: \(s)"); Task { @MainActor in self?.lastEvent = s } }
+        l.onSession = { [weak self] s in Task { @MainActor in self?.accept(s) } }
+        do { try l.start(port: port, kinds: [.tcp]); listener = l; status = .listening; print("listening on \(port)") }
+        catch { status = .error("Could not listen on port \(port): \(error.localizedDescription)"); print("listen failed: \(error)") }
+    }
+
+    nonisolated private func peerAllowed(_ ep: NWEndpoint) -> Bool {
+        guard case .hostPort(let h, _) = ep else { return false }
+        let s = "\(h)".split(separator: "%").first.map(String.init) ?? ""
+        if s == "127.0.0.1" || s == "::1" { return true }
+        let o = s.split(separator: ".").compactMap { Int($0) }
+        let tailnet = o.count == 4 && o[0] == 100 && (64 ... 127).contains(o[1])
+        return tailnet || !tailnetOnlyFlag
+    }
+
+    private func accept(_ s: HostSession) {
+        if session != nil {
+            s.send(Framing.encode(.refused, Data("Another phone is connected to this Mac.".utf8))); s.close("busy"); return
+        }
+        status = .connecting("\(s.remote)")
+        let ps = PhoneSession(transport: s, service: self)
+        session = ps
+        ps.start()
+    }
+
+    // called by PhoneSession
+    func sessionLive(_ name: String) { status = .live(name) }
+    func sessionStats(_ s: String) { stats = s }
+    func sessionEnded(_ why: String) {
+        session = nil
+        lastEvent = why
+        stats = ""
+        status = allowConnections ? .listening : .off
+    }
+    func disconnect() { session?.end("disconnected from the Mac") }
+}
+
+/// One phone: authentication → display helper → capture/encode → input. Torn down in reverse on any failure.
+@MainActor
+final class PhoneSession {
+    private let transport: HostSession
+    private weak var service: HostService?
+    private let helper = DisplayHelperClient()
+    private var capture: CaptureEncoder?
+    private let injector = InputInjector()
+    private let awdl = AWDLControl()
+    private var activity: NSObjectProtocol?
+    private var statsTimer: Timer?
+    private var ended = false
+    private var deviceName = "iPhone"
+    private var authenticated = false
+
+    // network-queue state, guarded by stateLock
+    nonisolated(unsafe) private var rttMs = Double.nan
+    nonisolated(unsafe) private var captureTimes: [UInt32: UInt64] = [:]
+    nonisolated(unsafe) private var latencies: [Double] = []
+    nonisolated(unsafe) private var sentFrames = 0
+    nonisolated(unsafe) private var sentBytes = 0
+    nonisolated(unsafe) private var phoneReport = ""
+    nonisolated private let stateLock = NSLock()
+
+    init(transport: HostSession, service: HostService) { self.transport = transport; self.service = service }
+
+    func start() {
+        transport.onMessage = { [weak self] t, p in self?.received(t, p) }      // network queue
+        transport.onClose = { [weak self] why in Task { @MainActor in self?.end(why) } }
+        // nothing happens until a valid hello arrives; drop silent peers
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            MainActor.assumeIsolated { if let self, !self.authenticated { self.end("no hello from the phone") } }
+        }
+    }
+
+    nonisolated private func received(_ type: UInt8, _ p: Data) {
+        switch MessageType(rawValue: type) {
+        case .hello:
+            if let h = try? JSONDecoder().decode(HelloInfo.self, from: p) { Task { @MainActor in self.hello(h) } }
+        case .pointerMove, .pointerButton, .scroll, .key:
+            if let e = InputEvent(type: type, payload: p) { Task { @MainActor in if self.authenticated { self.injector.handle(e) } } }
+        case .ack:
+            var r = ByteReader(p)
+            if let id = r.u32() {
+                stateLock.lock()
+                if let c = captureTimes.removeValue(forKey: id) {
+                    latencies.append(Double(monotonicNanos() - c) / 1e6 - (rttMs.isNaN ? 0 : rttMs / 2))
+                }
+                stateLock.unlock()
+            }
+        case .pong:
+            var r = ByteReader(p)
+            if let n = r.u64() { stateLock.lock(); rttMs = Double(monotonicNanos() - n) / 1e6; stateLock.unlock() }
+        case .requestKeyframe:
+            Task { @MainActor in self.capture?.requestKeyframe() }
+        case .jitterReport:
+            stateLock.lock(); phoneReport = String(data: p, encoding: .utf8) ?? ""; stateLock.unlock()
+        default: break
+        }
+    }
+
+    private func refuse(_ why: String) {
+        transport.send(Framing.encode(.refused, Data(why.utf8)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in MainActor.assumeIsolated { self?.end(why) } }
+    }
+
+    private func hello(_ h: HelloInfo) {
+        guard !authenticated, let service else { return }
+        deviceName = h.deviceName
+        switch service.pairing.check(deviceID: h.deviceID, name: h.deviceName, token: h.token, code: h.pairingCode) {
+        case .refused(let why): refuse(why); return
+        case .paired(let token):
+            let r = PairResult(token: token, hostName: Host.current().localizedName ?? "Mac")
+            transport.send(Framing.encode(.paired, (try? JSONEncoder().encode(r)) ?? Data()))
+        case .known: break
+        }
+        authenticated = true
+        if ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false {
+            refuse("This Mac is locked. Unlock it, then connect again."); return     // lock-screen streaming comes later
+        }
+        guard CGPreflightScreenCaptureAccess() else { refuse("Screen Recording isn't allowed for Portkey Host on this Mac."); return }
+        if !InputInjector.isTrusted { service.sessionStats("Accessibility not allowed: the phone can watch but not control") }
+
+        // phone window size in points, kept even and within what macOS accepts
+        let w = Int(h.pointsWide.rounded()) & ~1, ht = Int(h.pointsHigh.rounded()) & ~1
+        helper.onLog = { [weak service] s in Task { @MainActor in service?.lastEvent = "display: \(s)" } }
+        helper.onEnded = { [weak self] why in Task { @MainActor in self?.end("display: \(why)") } }
+        helper.onReady = { [weak self] r in Task { @MainActor in self?.displayReady(r) } }
+        do { try helper.start(pointsWide: max(w, 640), pointsHigh: max(ht, 400), mirror: true) }
+        catch { refuse(error.localizedDescription) }
+    }
+
+    private func displayReady(_ r: DisplayHelperClient.Ready) {
+        guard !ended, let service else { return }
+        injector.displayID = r.displayID
+        let enc = CaptureEncoder(displayID: r.displayID, pixelsWide: r.pixelsWide, pixelsHigh: r.pixelsHigh)
+        enc.onConfig = { [transport] cfg in transport.send(Framing.encode(.videoConfig, cfg)) }
+        enc.onFrame = { [weak self, transport] h, nal in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.captureTimes[h.frameId] = h.captureNanos
+            if self.captureTimes.count > 600 { self.captureTimes.removeAll() }
+            self.sentFrames += 1; self.sentBytes += nal.count
+            self.stateLock.unlock()
+            transport.sendFrame(h, nal)
+        }
+        capture = enc
+        let info = SessionInfo(pointsWide: r.pointsWide, pointsHigh: r.pointsHigh, pixelsWide: r.pixelsWide, pixelsHigh: r.pixelsHigh,
+                               mode: "mirror", transport: transport.kind.rawValue)
+        transport.send(Framing.encode(.sessionInfo, (try? JSONEncoder().encode(info)) ?? Data()))
+        Task { @MainActor in
+            do { try await enc.start() } catch { self.refuse("Capture failed: \(error.localizedDescription)"); return }
+            self.activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+                                                                   reason: "Portkey session")
+            if service.awdlOffDuringSession { _ = self.awdl.disableForSession() }
+            service.sessionLive(self.deviceName)
+            self.statsTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        }
+    }
+
+    private func tick() {
+        var w = ByteWriter(); w.u64(monotonicNanos()); transport.send(Framing.encode(.ping, w.data))
+        stateLock.lock()
+        let lat = latencies.sorted(); latencies = []
+        let fps = Double(sentFrames) / 2, mbps = Double(sentBytes) * 8 / 2e6; sentFrames = 0; sentBytes = 0
+        let rtt = rttMs, report = phoneReport
+        stateLock.unlock()
+        let p50 = lat.isEmpty ? Double.nan : lat[lat.count / 2], p95 = lat.isEmpty ? Double.nan : lat[min(lat.count - 1, lat.count * 95 / 100)]
+        let encode = (capture?.drainEncodeStats() ?? []).sorted()
+        let e50 = encode.isEmpty ? Double.nan : encode[encode.count / 2]
+        service?.sessionStats(String(format: "%.0f fps · %.1f Mb/s · RTT %.0f ms · latency %.0f / %.0f ms · encode %.0f ms",
+                                     fps, mbps, rtt, p50, p95, e50) + (report.isEmpty ? "" : "\n" + report))
+    }
+
+    func end(_ why: String) {
+        guard !ended else { return }
+        ended = true
+        statsTimer?.invalidate()
+        injector.releaseAll()
+        capture?.stop(); capture = nil
+        helper.stop()
+        awdl.restore()
+        if let a = activity { ProcessInfo.processInfo.endActivity(a) }
+        transport.close(why)
+        service?.sessionEnded(why)
+    }
+}

@@ -1,0 +1,49 @@
+name: Portkey
+options:
+  bundleIdPrefix: local.portkey
+  deploymentTarget:
+    macOS: "15.0"
+packages:
+  PortkeyKit:
+    path: ../Packages/PortkeyKit
+settings:
+  base:
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "Portkey Local Signing"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+targets:
+  PortkeyHost:
+    type: application
+    platform: macOS
+    sources: [PortkeyHost]
+    dependencies:
+      - package: PortkeyKit
+        product: PortkeyProtocol
+      - package: PortkeyKit
+        product: PortkeyTransport
+      - target: PortkeyDisplayHelper
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.portkey.host
+        PRODUCT_NAME: Portkey Host
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Portkey Host
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        ENABLE_APP_SANDBOX: NO
+  PortkeyDisplayHelper:
+    type: tool
+    platform: macOS
+    sources: [DisplayHelper]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.portkey.displayhelper
+        SWIFT_OBJC_BRIDGING_HEADER: DisplayHelper/CGVirtualDisplay.h
+        SKIP_INSTALL: YES

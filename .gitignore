@@ -10,3 +10,6 @@ spikes/vdisplay/spike
 spikes/vdisplay/spike2
 spikes/vdisplay/diag
 *.dSYM/
+# spike/test logs: input logs record every key typed through the phone
+*.log
+Packages/*/.build/

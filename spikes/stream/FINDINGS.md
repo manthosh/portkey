@@ -56,3 +56,14 @@ Gotchas found:
   left → map to ⌃→ (next Space), like a Mac trackpad.
 - **iOS swallows ⌘Tab entirely** (no Tab presses delivered while ⌘ is held). Workaround: ⌥Tab (the key next to ⌘) →
   ⌘Tab on the Mac, ⌘ held until ⌥ is released. The Acer's bottom row in iOS mode is Mac-ordered: ctrl fn ⌥ ⌘ space ⌘ ⌥.
+
+## Transport + jitter buffer bench (2026-11-15, `Packages/RemoteMacKit`, `transport-bench`)
+
+- TCP + TLS (self-signed P-256 identity built in memory, phone pins its SHA-256) works: 60 fps, < 1 ms on LAN loopback.
+- QUIC: a plain single-stream `NWListener`/`NWConnection` QUIC exchange works with the same identity, but the multi-stream
+  path (`newConnectionGroupHandler` + `NWMultiplexGroup`) fails on macOS 27: host's inbound control stream → ECONNREFUSED,
+  group → EINVAL, client group "waiting: Network is down". **Parked**; TCP+TLS is the transport. TCP is full-duplex, so
+  phone→Mac input never waits behind Mac→phone video; QUIC's remaining benefit (no HOL between frames) is unproven.
+  Possible later route: the macOS/iOS 26 Swift `NetworkConnection`/`QUIC` API.
+- Jitter buffer: delay = worst recent lateness over ~3 s (percentile 1.0), cap 100 ms, slow decay. With injected
+  80 ms stalls twice a second: hitches 15 → 1, ~85 ms added delay while stalls continue; clean link: ~0.5 ms.

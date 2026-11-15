@@ -1,4 +1,4 @@
-# Remote Mac — design
+# Portkey — design
 
 Use this Mac from the iPhone Duo and the Acer FoldTouch Pro keyboard over Tailscale. The phone behaves like a monitor (the Mac
 gets a display at the phone's size) and the touchpad behaves as close to a Mac trackpad as the hardware allows.
@@ -56,7 +56,7 @@ a LaunchAgent with `LimitLoadToSessionType = [Aqua, LoginWindow]`).
 
 | Process | Runs as | Job |
 |---|---|---|
-| `remotemacd` (LaunchDaemon) | root, always | Listens on the Tailscale address only; pairing; session routing; starts the right agent |
+| `portkeyd` (LaunchDaemon) | root, always | Listens on the Tailscale address only; pairing; session routing; starts the right agent |
 | Login-window agent | LoginWindow session | Capture + input at the lock screen, so you can unlock from the phone (streams the real display) |
 | Menu bar app | user's Aqua session | UI (menu bar popover, Settings), capture, input injection, clipboard |
 | Display helper | user's Aqua session | Owns the virtual display; guard + watchdog; exits on disconnect |

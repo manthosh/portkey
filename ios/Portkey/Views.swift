@@ -1,0 +1,244 @@
+import SwiftUI
+import AVFoundation
+import PortkeyProtocol
+
+@main
+struct PortkeyApp: App {
+    @StateObject private var store = Store()
+    var body: some Scene {
+        WindowGroup { RootView().environmentObject(store).preferredColorScheme(nil) }
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject var store: Store
+    @State private var session: SessionController?
+    @State private var showAdd = false
+    @State private var showSettings = false
+
+    var body: some View {
+        if let session {
+            SessionView(session: session) { self.session = nil }
+                .persistentSystemOverlays(.hidden).statusBarHidden()
+        } else {
+            NavigationStack {
+                MacsList(onConnect: { connect($0) }, showAdd: $showAdd, showSettings: $showSettings)
+            }
+            .sheet(isPresented: $showAdd) { AddMacView { mac, code in showAdd = false; connect(mac, code: code) } }
+            .sheet(isPresented: $showSettings) { SettingsView() }
+        }
+    }
+
+    private func connect(_ mac: SavedMac, code: String? = nil) {
+        let s = SessionController(mac: mac, store: store, pairingCode: code)
+        session = s
+        s.connect()
+    }
+}
+
+// MARK: - Macs
+
+struct MacsList: View {
+    @EnvironmentObject var store: Store
+    var onConnect: (SavedMac) -> Void
+    @Binding var showAdd: Bool
+    @Binding var showSettings: Bool
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(store.macs) { mac in
+                    Button { onConnect(mac) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "laptopcomputer").font(.title3).foregroundStyle(.white)
+                                .frame(width: 40, height: 40).background(.indigo, in: RoundedRectangle(cornerRadius: 10))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mac.name).foregroundStyle(.primary)
+                                Text(mac.host + (mac.lastConnected.map { " · " + $0.formatted(.relative(presentation: .named)) } ?? ""))
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                    }
+                    .swipeActions { Button("Remove", role: .destructive) { store.remove(mac) } }
+                }
+            } footer: {
+                Text(store.macs.isEmpty ? "Add your Mac with the + button. Portkey Host must be running on it, and Tailscale on both."
+                                        : "Tap to connect. Swipe left to remove.")
+            }
+        }
+        .navigationTitle("Macs")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Settings") }
+            ToolbarItem(placement: .topBarTrailing) { Button { showAdd = true } label: { Image(systemName: "plus") }.accessibilityLabel("Add Mac") }
+        }
+    }
+}
+
+struct AddMacView: View {
+    var onPair: (SavedMac, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var host = ""
+    @State private var code = ""
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Tailscale name or 100.x.y.z", text: $host).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: { Text("Mac address") }
+                Section {
+                    TextField("6-digit code", text: $code).keyboardType(.numberPad).font(.title2.monospacedDigit())
+                } header: { Text("Pairing code") } footer: {
+                    Text("On the Mac, click the Portkey icon in the menu bar to see the code. You only pair once.")
+                }
+            }
+            .navigationTitle("Add Mac").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Pair") {
+                        let h = host.trimmingCharacters(in: .whitespaces)
+                        onPair(SavedMac(name: h, host: h), code.filter(\.isNumber))
+                    }.disabled(host.isEmpty || code.filter(\.isNumber).count != 6)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - session
+
+struct SessionView: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var session: SessionController
+    var onClose: () -> Void
+    @State private var showControls = false
+    @State private var showSettings = false
+    @State private var note = ""
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            InputHost(session: session, toggleControls: { withAnimation(.snappy) { showControls.toggle() } },
+                      note: { n in note = n; DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { if note == n { note = "" } } })
+                .ignoresSafeArea()
+
+            switch session.phase {
+            case .connecting, .pairing:
+                VStack(spacing: 12) {
+                    ProgressView().tint(.white)
+                    Text(session.phase == .pairing ? "Pairing with \(session.mac.host)…" : "Connecting to \(session.mac.name)…").foregroundStyle(.white)
+                }
+            case .ended(let why):
+                VStack(spacing: 14) {
+                    Image(systemName: "bolt.horizontal.circle").font(.largeTitle).foregroundStyle(.secondary)
+                    Text(why).multilineTextAlignment(.center).foregroundStyle(.white).padding(.horizontal, 40)
+                    Button("Back to Macs") { onClose() }.buttonStyle(.borderedProminent)
+                }
+            case .live:
+                EmptyView()
+            }
+
+            VStack {
+                if store.showStats, case .live = session.phase {
+                    Text(session.stats).font(.caption2.monospaced()).foregroundStyle(.white)
+                        .padding(6).background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                        .allowsHitTesting(false)
+                }
+                if store.controlsTrigger == .handle, case .live = session.phase, !showControls {
+                    Button { withAnimation(.snappy) { showControls = true } } label: {
+                        Capsule().fill(.white.opacity(0.8)).frame(width: 36, height: 5).frame(width: 88, height: 22)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .accessibilityLabel("Show controls").focusable(false)
+                }
+                if !note.isEmpty {
+                    Text(note).font(.callout).padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule()).allowsHitTesting(false)
+                }
+                Spacer()
+                if showControls { controlsBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
+            }
+            .padding(.top, 6).padding(.bottom, 12)
+        }
+        .sheet(isPresented: $showSettings) { SettingsView() }
+        .onChange(of: session.phase) { _, p in if case .live = p { markConnected() } }
+    }
+
+    private var controlsBar: some View {
+        HStack(spacing: 4) {
+            barButton("Stats", "chart.bar") { store.showStats.toggle() }
+            barButton("Settings", "slider.horizontal.3") { showSettings = true; showControls = false }
+            barButton("Hide", "chevron.down") { showControls = false }
+            barButton("Disconnect", "xmark", tint: .red) { session.disconnect(); onClose() }
+        }
+        .padding(6)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(radius: 10)
+    }
+    private func barButton(_ title: String, _ icon: String, tint: Color = .primary, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) { Image(systemName: icon).font(.title3); Text(title).font(.caption2) }
+                .frame(minWidth: 64, minHeight: 44).foregroundStyle(tint)
+        }
+        .buttonStyle(.plain)
+    }
+    private func markConnected() {
+        var m = session.mac; m.lastConnected = Date(); store.upsert(m)
+    }
+}
+
+struct InputHost: UIViewRepresentable {
+    @EnvironmentObject var store: Store
+    let session: SessionController
+    let toggleControls: () -> Void
+    let note: (String) -> Void
+    func makeUIView(context: Context) -> InputView {
+        let v = InputView(layer: session.layer)
+        v.onInput = { [weak session] e in session?.send(e) }
+        v.onToggleControls = toggleControls
+        v.onNote = note
+        v.videoSize = { [weak session] in session?.videoSize ?? .zero }
+        let s = store
+        v.settings = { (s.scrollScale, s.momentum, s.spacesSwipe, s.optionTabSwitcher, s.controlsTrigger) }
+        return v
+    }
+    func updateUIView(_ v: InputView, context: Context) {}
+}
+
+// MARK: - settings
+
+struct SettingsView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Smoothness", selection: $store.smoothness) { ForEach(Store.Smoothness.allCases) { Text($0.title).tag($0) } }
+                } header: { Text("Video") } footer: {
+                    Text("Smooth holds frames briefly (up to 100 ms) only while the network is bumpy, so motion stays even. On a clean link it adds nothing.")
+                }
+                Section("Touchpad") {
+                    VStack(alignment: .leading) {
+                        HStack { Text("Scroll speed"); Spacer(); Text(String(format: "%.2g×", store.scrollScale)).foregroundStyle(.secondary) }
+                        Slider(value: $store.scrollScale, in: 0.25 ... 3, step: 0.25)
+                    }
+                    Toggle("Scroll momentum", isOn: $store.momentum)
+                    Toggle("3-finger swipe switches Spaces", isOn: $store.spacesSwipe)
+                }
+                Section {
+                    Toggle("⌥Tab is the Mac app switcher", isOn: $store.optionTabSwitcher)
+                    Picker("Show controls with", selection: $store.controlsTrigger) { ForEach(Store.ControlsTrigger.allCases) { Text($0.title).tag($0) } }
+                } header: { Text("Keyboard") } footer: {
+                    Text("iOS keeps ⌘Tab for itself, so ⌥Tab stands in for it. If keys like space or ⌘ don't reach the Mac, turn off Full Keyboard Access in Settings › Accessibility › Keyboards & Typing.")
+                }
+                Section { Toggle("Show stats", isOn: $store.showStats) }
+            }
+            .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}

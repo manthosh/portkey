@@ -1,6 +1,6 @@
 # Capture spike — findings (2026-11-15, macOS 27.0.1, M4 Pro, built-in display only)
 
-`CaptureSpike.app` (signed with the local "Remote Mac Local Signing" cert, bundle id `local.remotemac.capturespike`):
+`CaptureSpike.app` (signed with the local "Portkey Local Signing" cert, bundle id `local.remotemac.capturespike`):
 guarded virtual display 951×537 pt @2x → ScreenCaptureKit (1902×1074, 420v, 60 fps cap) → VideoToolbox HEVC (real time,
 no reordering, low-latency rate control, 15 Mb/s target). Animated test window on the virtual display. Log: `run-7.log`.
 
