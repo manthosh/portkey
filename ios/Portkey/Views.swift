@@ -18,7 +18,8 @@ struct RootView: View {
 
     var body: some View {
         if let session {
-            SessionView(session: session) { self.session = nil }
+            SessionView(session: session, onClose: { self.session = nil },
+                        onReconnect: { let m = session.mac; self.session = nil; DispatchQueue.main.async { connect(m) } })
                 .persistentSystemOverlays(.hidden).statusBarHidden()
         } else {
             NavigationStack {
@@ -114,8 +115,11 @@ struct SessionView: View {
     @EnvironmentObject var store: Store
     @ObservedObject var session: SessionController
     var onClose: () -> Void
+    var onReconnect: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showControls = false
     @State private var showSettings = false
+    @State private var assistiveTouch = UIAccessibility.isAssistiveTouchRunning
     @State private var note = ""
 
     var body: some View {
@@ -135,7 +139,10 @@ struct SessionView: View {
                 VStack(spacing: 14) {
                     Image(systemName: "bolt.horizontal.circle").font(.largeTitle).foregroundStyle(.secondary)
                     Text(why).multilineTextAlignment(.center).foregroundStyle(.white).padding(.horizontal, 40)
-                    Button("Back to Macs") { onClose() }.buttonStyle(.borderedProminent)
+                    HStack(spacing: 12) {
+                        Button("Back to Macs") { onClose() }.buttonStyle(.bordered).tint(.white)
+                        Button("Reconnect") { onReconnect() }.buttonStyle(.borderedProminent)
+                    }
                 }
             case .live:
                 EmptyView()
@@ -154,6 +161,12 @@ struct SessionView: View {
                     }
                     .accessibilityLabel("Show controls").focusable(false)
                 }
+                if !assistiveTouch, case .live = session.phase {
+                    // On iPhone a touchpad/mouse only works through AssistiveTouch (iPadOS has native pointers)
+                    Text("Touchpad not working? Turn on AssistiveTouch: Settings › Accessibility › Touch › AssistiveTouch. Tip: turn off its “Always Show Menu” to hide the floating button.")
+                        .font(.callout).multilineTextAlignment(.center).padding(10).frame(maxWidth: 520)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12)).allowsHitTesting(false)
+                }
                 if !note.isEmpty {
                     Text(note).font(.callout).padding(.horizontal, 12).padding(.vertical, 6)
                         .background(.ultraThinMaterial, in: Capsule()).allowsHitTesting(false)
@@ -165,6 +178,13 @@ struct SessionView: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .onChange(of: session.phase) { _, p in if case .live = p { markConnected() } }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.assistiveTouchStatusDidChangeNotification)) { _ in
+            assistiveTouch = UIAccessibility.isAssistiveTouchRunning
+        }
+        // iOS may not close the socket when the app is suspended; hang up cleanly so the Mac restores its screen now
+        .onChange(of: scenePhase) { _, p in
+            if p == .background, session.phase != .ended("") { session.disconnect("Disconnected while Portkey was in the background.") }
+        }
     }
 
     private var controlsBar: some View {
@@ -233,7 +253,7 @@ struct SettingsView: View {
                     Toggle("⌥Tab is the Mac app switcher", isOn: $store.optionTabSwitcher)
                     Picker("Show controls with", selection: $store.controlsTrigger) { ForEach(Store.ControlsTrigger.allCases) { Text($0.title).tag($0) } }
                 } header: { Text("Keyboard") } footer: {
-                    Text("iOS keeps ⌘Tab for itself, so ⌥Tab stands in for it. If keys like space or ⌘ don't reach the Mac, turn off Full Keyboard Access in Settings › Accessibility › Keyboards & Typing.")
+                    Text("iOS keeps ⌘Tab for itself, so ⌥Tab stands in for it. If keys like space or ⌘ don't reach the Mac, turn off Full Keyboard Access in Settings › Accessibility › Keyboards & Typing. The touchpad needs AssistiveTouch (Settings › Accessibility › Touch).")
                 }
                 Section { Toggle("Show stats", isOn: $store.showStats) }
             }

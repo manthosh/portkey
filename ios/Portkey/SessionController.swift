@@ -79,6 +79,7 @@ final class SessionController: ObservableObject {
     }
 
     static func friendly(_ e: String) -> String {
+        if e.contains("connection abort") || e.contains("Connection reset") { return "The connection dropped. Portkey was in the background, or the network changed." }
         if e.contains("Connection refused") { return "Portkey Host isn't running on that Mac, or connections are off." }
         if e.contains("timed out") || e.contains("Operation timed out") { return "Couldn't reach the Mac. Is Tailscale on, on both devices?" }
         return e
