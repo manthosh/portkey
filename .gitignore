@@ -1,0 +1,12 @@
+# build products
+build/
+*.app/
+*.xcodeproj/
+DerivedData/
+.DS_Store
+# compiled spike binaries
+spikes/vdisplay/dump
+spikes/vdisplay/spike
+spikes/vdisplay/spike2
+spikes/vdisplay/diag
+*.dSYM/

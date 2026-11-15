@@ -1,0 +1,24 @@
+name: RemoteMacSpike
+options:
+  bundleIdPrefix: dev.remotemac
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  RemoteMacSpike:
+    type: application
+    platform: iOS
+    sources: [RemoteMacSpike]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.remotemac.spike.m4p
+        DEVELOPMENT_TEAM: ${PORTKEY_TEAM_ID}
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connects to your Mac over your network or tailnet."
+        INFOPLIST_KEY_CFBundleDisplayName: "Remote Mac"
