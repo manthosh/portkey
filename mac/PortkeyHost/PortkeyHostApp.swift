@@ -1,8 +1,44 @@
 import SwiftUI
 import ServiceManagement
 
+/// Portkey Host lives in the menu bar, but opening it by hand shows its window (General / Permissions / Security).
+/// Launched at login it stays quiet. Missing permissions are requested on launch, with the app active so the
+/// system prompts appear on the current Space.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static var launchedAtLogin: Bool {
+        guard let e = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        return e.eventID == kAEOpenApplication && e.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+    func applicationDidFinishLaunching(_ n: Notification) {
+        guard !Self.launchedAtLogin else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        guard !Permissions.allGranted else { return }
+        UserDefaults.standard.set("permissions", forKey: "settingsTab")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            NSApp.activate(ignoringOtherApps: true)
+            if !Permissions.accessibility { InputInjector.requestTrust() }
+            if !Permissions.screenRecording {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { NSApp.activate(ignoringOtherApps: true); _ = CGRequestScreenCaptureAccess() }
+            }
+        }
+    }
+    /// Opening the app while it runs brings the window back (SwiftUI reopens the Window scene).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        NSApp.activate(ignoringOtherApps: true); return true
+    }
+    /// Screen Recording only takes effect after the app restarts.
+    static func relaunch() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+        try? p.run()
+        NSApp.terminate(nil)
+    }
+}
+
 @main
 struct PortkeyHostApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var host = HostService()
 
     var body: some Scene {
@@ -14,9 +50,11 @@ struct PortkeyHostApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Settings {
+        Window("Portkey Host", id: "main") {
             SettingsView().environmentObject(host).environmentObject(host.pairing)
         }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(AppDelegate.launchedAtLogin ? .suppressed : .presented)
     }
 }
 
@@ -25,7 +63,7 @@ struct PortkeyHostApp: App {
 struct MenuPopover: View {
     @EnvironmentObject var host: HostService
     @EnvironmentObject var pairing: PairingStore
-    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @State private var permissionsOK = Permissions.allGranted
 
     var body: some View {
@@ -45,7 +83,7 @@ struct MenuPopover: View {
                             Text("Screen Recording and Accessibility are required.").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Fix…") { openSettings(); NSApp.activate() }
+                        Button("Fix…") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
                     }
                 }
             }
@@ -98,7 +136,7 @@ struct MenuPopover: View {
             }
 
             Divider()
-            Button("Settings…") { openSettings(); NSApp.activate() }.keyboardShortcut(",")
+            Button("Settings…") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }.keyboardShortcut(",")
             Button("Quit Portkey Host") { host.disconnect(); NSApp.terminate(nil) }.keyboardShortcut("q")
         }
         .buttonStyle(.borderless)
@@ -129,11 +167,12 @@ enum Permissions {
 }
 
 struct SettingsView: View {
+    @AppStorage("settingsTab") private var tab = "general"
     var body: some View {
-        TabView {
-            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-            PermissionSettings().tabItem { Label("Permissions", systemImage: "checkmark.shield") }
-            SecuritySettings().tabItem { Label("Security", systemImage: "lock") }
+        TabView(selection: $tab) {
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }.tag("general")
+            PermissionSettings().tabItem { Label("Permissions", systemImage: "checkmark.shield") }.tag("permissions")
+            SecuritySettings().tabItem { Label("Security", systemImage: "lock") }.tag("security")
         }
         .frame(width: 560, height: 400)
     }
@@ -215,8 +254,13 @@ struct PermissionSettings: View {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
                 }
             } footer: {
-                Text("macOS ties these to the app's signature. It is signed with your local \"Portkey Local Signing\" certificate, so they survive rebuilds.")
-                    .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Turned Screen Recording on but it still says Not allowed? macOS applies it after Portkey Host restarts.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Quit & Reopen Portkey Host") { AppDelegate.relaunch() }
+                    Text("On macOS 27 Accessibility is listed as Device Control and Data Access. Permissions are tied to the app's signature (your local \"Portkey Local Signing\" certificate), so they survive rebuilds.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
