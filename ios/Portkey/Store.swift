@@ -45,7 +45,7 @@ final class Store: ObservableObject {
         if let id = d.string(forKey: "deviceID") { deviceID = id } else { deviceID = UUID().uuidString; d.set(deviceID, forKey: "deviceID") }
         scrollScale = d.object(forKey: "scrollScale") as? Double ?? 1.0
         smoothness = Smoothness(rawValue: d.string(forKey: "smoothness") ?? "") ?? .smooth
-        controlsTrigger = ControlsTrigger(rawValue: d.string(forKey: "controlsTrigger") ?? "") ?? .longPress
+        controlsTrigger = ControlsTrigger(rawValue: d.string(forKey: "controlsTrigger") ?? "") ?? .handle
         spacesSwipe = d.object(forKey: "spacesSwipe") as? Bool ?? true
         optionTabSwitcher = d.object(forKey: "optionTabSwitcher") as? Bool ?? true
         momentum = d.object(forKey: "momentum") as? Bool ?? true

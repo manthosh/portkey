@@ -119,7 +119,10 @@ struct SessionView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showControls = false
     @State private var showSettings = false
-    @State private var assistiveTouch = UIAccessibility.isAssistiveTouchRunning
+    // UIAccessibility.isAssistiveTouchRunning reads false on this phone even when it's on, so the touchpad hint
+    // is shown only until a pointer is actually seen (remembered), and for at most 8 s per session
+    @AppStorage("pointerSeen") private var pointerSeen = false
+    @State private var hintExpired = false
     @State private var note = ""
 
     var body: some View {
@@ -131,9 +134,10 @@ struct SessionView: View {
 
             switch session.phase {
             case .connecting, .pairing:
-                VStack(spacing: 12) {
+                VStack(spacing: 14) {
                     ProgressView().tint(.white)
                     Text(session.phase == .pairing ? "Pairing with \(session.mac.host)…" : "Connecting to \(session.mac.name)…").foregroundStyle(.white)
+                    Button("Cancel") { session.disconnect(); onClose() }.buttonStyle(.bordered).tint(.white)
                 }
             case .ended(let why):
                 VStack(spacing: 14) {
@@ -161,7 +165,7 @@ struct SessionView: View {
                     }
                     .accessibilityLabel("Show controls").focusable(false)
                 }
-                if !assistiveTouch, case .live = session.phase {
+                if !pointerSeen, !hintExpired, case .live = session.phase {
                     // On iPhone a touchpad/mouse only works through AssistiveTouch (iPadOS has native pointers)
                     Text("Touchpad not working? Turn on AssistiveTouch: Settings › Accessibility › Touch › AssistiveTouch. Tip: turn off its “Always Show Menu” to hide the floating button.")
                         .font(.callout).multilineTextAlignment(.center).padding(10).frame(maxWidth: 520)
@@ -177,10 +181,17 @@ struct SessionView: View {
             .padding(.top, 6).padding(.bottom, 12)
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
-        .onChange(of: session.phase) { _, p in if case .live = p { markConnected() } }
-        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.assistiveTouchStatusDidChangeNotification)) { _ in
-            assistiveTouch = UIAccessibility.isAssistiveTouchRunning
+        .onChange(of: session.phase) { _, p in
+            guard case .live = p else { return }
+            markConnected()
+            let hint: String? = ["longPress": "Click and hold for ½ s to show controls",
+                                 "commandEscape": "Press ⌘ Esc to show controls"][store.controlsTrigger.rawValue]
+            if let hint, !UserDefaults.standard.bool(forKey: "hintShown." + store.controlsTrigger.rawValue) {
+                UserDefaults.standard.set(true, forKey: "hintShown." + store.controlsTrigger.rawValue)
+                note = hint; DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if note == hint { note = "" } }
+            }
         }
+        .task { try? await Task.sleep(for: .seconds(8)); hintExpired = true }
         // iOS may not close the socket when the app is suspended; hang up cleanly so the Mac restores its screen now
         .onChange(of: scenePhase) { _, p in
             if p == .background, session.phase != .ended("") { session.disconnect("Disconnected while Portkey was in the background.") }
@@ -220,6 +231,7 @@ struct InputHost: UIViewRepresentable {
         v.onInput = { [weak session] e in session?.send(e) }
         v.onToggleControls = toggleControls
         v.onNote = note
+        v.onPointerSeen = { UserDefaults.standard.set(true, forKey: "pointerSeen") }
         v.videoSize = { [weak session] in session?.videoSize ?? .zero }
         let s = store
         v.settings = { (s.scrollScale, s.momentum, s.spacesSwipe, s.optionTabSwitcher, s.controlsTrigger) }

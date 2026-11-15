@@ -12,6 +12,8 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     var onInput: ((InputEvent) -> Void)?
     var onToggleControls: (() -> Void)?
     var onNote: ((String) -> Void)?
+    var onPointerSeen: (() -> Void)?
+    private var pointerReported = false
     var videoSize: () -> CGSize = { .zero }
     var settings: () -> (scrollScale: Double, momentum: Bool, spacesSwipe: Bool, optionTab: Bool, trigger: Store.ControlsTrigger) =
         { (1, true, true, true, .longPress) }
@@ -55,6 +57,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
         guard g.state == .began || g.state == .changed else { return }
         let p = g.location(in: self); lastHover = (p, CACurrentMediaTime()); move(p)
+        if !pointerReported { pointerReported = true; onPointerSeen?() }
     }
     private func isTouchpadClick(_ t: UITouch) -> Bool {
         guard let h = lastHover, CACurrentMediaTime() - h.t < 5 else { return false }
