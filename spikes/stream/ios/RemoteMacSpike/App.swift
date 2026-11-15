@@ -60,12 +60,15 @@ final class StreamClient: ObservableObject {
     private var format: CMVideoFormatDescription?
     private let q = DispatchQueue(label: "net")
     private var frames = 0, bytes = 0, lastTick = CACurrentMediaTime(), decodeErrors = 0
+    private var lastArrive: UInt64 = 0, lastCap: UInt64 = 0, jitter: [Double] = [], enqMs: [Double] = []
 
     func connect(_ hostPort: String) {
         let parts = hostPort.split(separator: ":")
         guard parts.count == 2, let port = NWEndpoint.Port(String(parts[1])) else { status = "Use host:port"; return }
         let tcp = NWProtocolTCP.Options(); tcp.noDelay = true
-        let c = NWConnection(host: NWEndpoint.Host(String(parts[0])), port: port, using: NWParameters(tls: nil, tcp: tcp))
+        let params = NWParameters(tls: nil, tcp: tcp)
+        if CommandLine.arguments.contains("-iv") { params.serviceClass = .interactiveVideo }
+        let c = NWConnection(host: NWEndpoint.Host(String(parts[0])), port: port, using: params)
         conn = c; status = "Connecting…"
         c.stateUpdateHandler = { [weak self] st in
             DispatchQueue.main.async {
@@ -125,6 +128,16 @@ final class StreamClient: ObservableObject {
         if now - lastTick >= 1 {
             let s = String(format: "%d fps  %.1f Mb/s  %@  errors %d", frames, Double(bytes) * 8 / 1e6,
                            format.map { "\(CMVideoFormatDescriptionGetDimensions($0).width)x\(CMVideoFormatDescriptionGetDimensions($0).height)" } ?? "-", decodeErrors)
+            let j = jitter.sorted()
+            if !j.isEmpty {
+                let r = String(format: "p50 %.1f p95 %.1f max %.1f ms, late>16ms %d, >50ms %d (n=%d) | enqueue max %.1f ms, >16ms %d",
+                               j[j.count / 2], j[min(j.count - 1, j.count * 95 / 100)], j.last!,
+                               j.filter { $0 > 16 }.count, j.filter { $0 > 50 }.count, j.count,
+                               enqMs.max() ?? 0, enqMs.filter { $0 > 16 }.count)
+                enqMs = []
+                send(21, Data(r.utf8))
+            }
+            jitter = []
             frames = 0; bytes = 0; lastTick = now
             DispatchQueue.main.async { self.stats = s }
         }
@@ -149,6 +162,13 @@ final class StreamClient: ObservableObject {
         guard let fd = format, p.count > 13 else { return }
         let base = p.startIndex
         let id = p.subdata(in: base ..< base + 4)
+        let cap = p.subdata(in: base + 4 ..< base + 12).withUnsafeBytes { $0.loadUnaligned(as: UInt64.self).bigEndian }
+        let arrive = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        if lastArrive != 0 && cap > lastCap {
+            // how much later this frame arrived than its capture spacing predicts
+            jitter.append((Double(arrive &- lastArrive) - Double(cap - lastCap)) / 1e6)
+        }
+        lastArrive = arrive; lastCap = cap
         let nal = p.subdata(in: base + 13 ..< p.endIndex)
         var bb: CMBlockBuffer?
         CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: nal.count, blockAllocator: nil, customBlockSource: nil,
@@ -166,7 +186,9 @@ final class StreamClient: ObservableObject {
         }
         let renderer = layer.sampleBufferRenderer
         if renderer.status == .failed { renderer.flush(); decodeErrors += 1 }
+        let te = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         renderer.enqueue(sb)
+        enqMs.append(Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - te) / 1e6)
         frames += 1
         send(10, id)                    // ack after enqueue
     }

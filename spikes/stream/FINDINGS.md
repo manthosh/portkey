@@ -27,3 +27,13 @@ Gotchas found:
 - Virtual display 951×669 @2x (1902×1338 px) → phone shows it ~1:1, no letterboxing.
 - ~58 fps; RTT ~9 ms (spikes 30–70 ms); encode p50 ~8.5 ms; capture → enqueued on phone minus RTT/2: **p50 ~13 ms,
   p95 ~80–90 ms**. The p95 tail is the next thing to fix (suspects: phone Wi-Fi power save, TCP head-of-line blocking).
+
+## The stutter = AWDL on the Mac (2026-11-15) — logs `host/run-A..F.log`
+
+- Symptom: exactly 2 frames per second arrived ~80 ms late (phone-measured arrival gap minus capture gap).
+- Ruled out: interactive-video service class (no change), the 2 Hz ping (no change at 1 per 5 s), Mac capture/encode
+  (encode max ~9 ms, capture gap max ~21 ms), phone enqueue (max 0.5 ms).
+- Mac is on Wi-Fi (en0). `sudo ifconfig awdl0 down` → late frames gone: jitter max 5–10 ms, latency p95 **17 ms** (was ~85),
+  with one brief blip (3 frames > 16 ms, max 49 ms) in 30 s. User: box looks smoother.
+- AWDL = AirDrop/AirPlay/Handoff/Universal Control/Sidecar channel hopping. Options: Mac on Ethernet; the root daemon turns
+  awdl0 down only while a session is active and restores it after; adaptive jitter buffer on the phone as a fallback.

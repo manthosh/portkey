@@ -125,6 +125,8 @@ final class Link {
                         let ms = Double(now - cap) / 1e6 - (self.rttMs.isNaN ? 0 : self.rttMs / 2)
                         self.acks.append(ms)
                     }
+                } else if type == 21 {
+                    log("phone jitter: " + (String(data: p, encoding: .utf8) ?? "?"))
                 } else if type == 20 {
                     log("phone says: " + (String(data: p, encoding: .utf8) ?? "?"))
                 } else if type == 12, p.count >= 8 {
@@ -151,6 +153,9 @@ func allowed(_ e: NWEndpoint) -> Bool {
     let o = s.split(separator: ".").compactMap { Int($0) }
     return o.count == 4 && o[0] == 100 && (64 ... 127).contains(o[1])
 }
+let interactiveVideo = args.count > 6 && args[6] == "iv"
+if interactiveVideo { params.serviceClass = .interactiveVideo }
+log("service class: \(interactiveVideo ? "interactiveVideo" : "default")")
 let listener = try! NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
 listener.newConnectionHandler = { c in
     link.q.async {
@@ -171,7 +176,9 @@ listener.newConnectionHandler = { c in
 }
 listener.stateUpdateHandler = { st in log("listener: \(st)") }
 listener.start(queue: link.q)
-Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+let pingEvery = args.count > 7 ? Double(args[7])! : 0.5
+log("ping every \(pingEvery) s")
+Timer.scheduledTimer(withTimeInterval: pingEvery, repeats: true) { _ in
     var n = nanos().bigEndian
     link.q.async { link.send(4, Data(bytes: &n, count: 8)) }
 }
@@ -193,6 +200,8 @@ VTCompressionSessionPrepareToEncodeFrames(enc)
 
 var frameId: UInt32 = 0
 var encodeMs: [Double] = []
+var capGap: [Double] = []
+var lastCaptured: UInt64 = 0
 func emit(_ sb: CMSampleBuffer, captured: UInt64, id: UInt32) {
     let att = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[CFString: Any]])?.first
     let isKey = !((att?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
@@ -229,6 +238,8 @@ final class Out: NSObject, SCStreamOutput {
         guard type == .screen, let att = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = att[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete, let px = CMSampleBufferGetImageBuffer(sb) else { return }
         let captured = nanos()
+        if lastCaptured != 0 { capGap.append(Double(captured - lastCaptured) / 1e6) }
+        lastCaptured = captured
         var force: CFDictionary?
         let wantKey = link.q.sync { link.conn != nil && link.needKey }
         if wantKey { force = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary }
@@ -268,6 +279,9 @@ while CACurrentMediaTime() < endAt {
         let r = (link.sentBytes, link.sentFrames, link.acks, link.rttMs, link.conn != nil); link.acks = []; return r }
     let enc2 = encodeMs; encodeMs = []
     if connected {
+        let capGaps = capGap; capGap = []
+        log(String(format: "host: encode p95 %.1f max %.1f, >30ms %d | capture gap max %.1f ms, >30ms %d",
+                   pct(enc2, 0.95), enc2.max() ?? .nan, enc2.filter { $0 > 30 }.count, capGaps.max() ?? .nan, capGaps.filter { $0 > 30 }.count))
         log(String(format: "sent %.1f fps %.1f Mb/s | encode p50 %.1f ms | RTT %.1f ms | latency to phone display p50 %.1f p95 %.1f ms (%d acks)",
                    Double(frames - lastFrames) / 2, Double(bytes - lastBytes) * 8 / 2 / 1e6, pct(enc2, 0.5), rtt,
                    pct(acks, 0.5), pct(acks, 0.95), acks.count))
