@@ -118,9 +118,8 @@ final class PhoneSession {
     nonisolated(unsafe) private var droppedFrames = 0
     nonisolated(unsafe) private var skipping = false
     private var bitrate = 12_000_000
+    private var latencyFloor = Double.nan
     private static let minBitrate = 1_200_000, maxBitrate = 20_000_000
-    nonisolated(unsafe) private var inputCount = 0                         // input messages since the last tick (debug)
-    private var debugTicks = 0
     nonisolated(unsafe) private var lastHeard = monotonicNanos()        // any message from the phone
     private var live = false
     nonisolated private let stateLock = NSLock()
@@ -146,7 +145,6 @@ final class PhoneSession {
         case .hello:
             if let h = try? JSONDecoder().decode(HelloInfo.self, from: p) { Task { @MainActor in self.hello(h) } }
         case .pointerMove, .pointerButton, .scroll, .key:
-            stateLock.lock(); inputCount += 1; stateLock.unlock()
             if let e = InputEvent(type: type, payload: p) { Task { @MainActor in if self.authenticated { self.injector.handle(e) } } }
         case .ack:
             var r = ByteReader(p)
@@ -348,17 +346,11 @@ final class PhoneSession {
         stateLock.unlock()
         // the phone answers pings and acks frames; 6 s of silence = it's gone (backgrounded, out of range, half-open TCP)
         if silentFor > 6 { end(String(format: "no word from the phone for %.0f s", silentFor)); return }
-        stateLock.lock(); let inputs = inputCount; inputCount = 0; let dbgFrames = sentFrames, dbgBytes = sentBytes; stateLock.unlock()
-        if lockedMode || debugTicks > 0 {
-            debugTicks = max(0, debugTicks - 1)
-            HostLog.write("debug tick: locked=\(lockedMode) \(inputs) inputs, \(dbgFrames) frames \(dbgBytes / 1024) KB sent in 2 s, display=\(injector.displayID) main=\(CGMainDisplayID()) asleep=\(CGDisplayIsAsleep(CGMainDisplayID()))")
-        }
         if lockedMode {
             if !Self.screenLocked() {
                 // unlocked: bring up the phone-sized display; the lock-screen stream keeps going until it's ready
                 HostLog.write("Mac unlocked: switching to the phone-sized display")
                 lockedMode = false
-                debugTicks = 15
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                     MainActor.assumeIsolated { if let self, !self.ended, !Self.screenLocked() { self.startVirtualDisplay() } else { self?.lockedMode = true } }
                 }
@@ -383,15 +375,19 @@ final class PhoneSession {
     /// lower the bitrate fast when frames had to be skipped or latency climbs; raise it slowly while the link keeps up
     private func adaptBitrate(dropped: Int, p50: Double, p95: Double) {
         let before = bitrate
-        if dropped > 0 || (!p50.isNaN && p50 > 120) {
+        // judge delay against this path's own floor (5G + Tailscale sits at 130–160 ms when it's fine; home Wi-Fi at
+        // 10–20 ms): the floor is the lowest recent p50, creeping up 2 ms a tick so a changed path is relearned
+        if !p50.isNaN { latencyFloor = latencyFloor.isNaN ? p50 : min(p50, latencyFloor + 2) }
+        let floor = latencyFloor.isNaN ? 0 : max(latencyFloor, 0)
+        if dropped > 0 || (!p50.isNaN && p50 > floor + 80) {
             bitrate = max(Self.minBitrate, bitrate * 3 / 5)
-        } else if !p95.isNaN && p95 < 60 {
+        } else if !p95.isNaN && p95 < floor + 40 {
             bitrate = min(Self.maxBitrate, bitrate * 6 / 5)
         }
         if bitrate != before {
             capture?.bitrate = bitrate
             if dropped > 0 || bitrate < before {
-                HostLog.write(String(format: "link: %d frames skipped, latency p50 %.0f ms → bitrate %.1f Mb/s", dropped, p50, Double(bitrate) / 1e6))
+                HostLog.write(String(format: "link: %d frames skipped, latency p50 %.0f ms (floor %.0f) → bitrate %.1f Mb/s", dropped, p50, floor, Double(bitrate) / 1e6))
             }
         }
     }
