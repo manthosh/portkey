@@ -67,3 +67,17 @@ Gotchas found:
   Possible later route: the macOS/iOS 26 Swift `NetworkConnection`/`QUIC` API.
 - Jitter buffer: delay = worst recent lateness over ~3 s (percentile 1.0), cap 100 ms, slow decay. With injected
   80 ms stalls twice a second: hitches 15 → 1, ~85 ms added delay while stalls continue; clean link: ~0.5 ms.
+
+## QUIC revisited (2026-11-17)
+
+- The macOS/iOS 26 Swift API works on macOS 27 where `NWConnectionGroup` didn't: `NetworkListener` +
+  `NetworkConnection<QUIC>` with the Portkey self-signed identity (`QUIC(alpn:).tls.localIdentity(...)`), two
+  bidirectional streams (`openStream` / `inboundStreams`) and unreliable datagrams (`conn.datagrams`) on one connection.
+  Localhost: stream RTT p50 0.08 ms, 20/20 datagrams echoed. Spike: `Packages/PortkeyKit/Sources/quic-spike`.
+- Not yet tried: Mac ↔ iPhone over the tailnet (iOS side), and anything about video framing.
+- Whether it's worth switching depends on loss on the real path: TCP only hurts when segments are retransmitted
+  (head-of-line stall for every frame behind the lost one). Measure TCP retransmits during a normal session first
+  (`netstat -s -p tcp` before/after, or `nettop -m tcp`). If a session over Tailscale shows ~0 retransmits, QUIC buys
+  nothing; if it shows bursts that line up with jitter-buffer hitches, the cheap design is one unidirectional QUIC
+  stream per video frame (a lost packet then delays only its own frame; no FEC or fragmentation needed), with input
+  and control on a long-lived bidirectional stream. TCP stays the transport and the fallback until that's measured.

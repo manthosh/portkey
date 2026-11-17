@@ -13,6 +13,7 @@ let package = Package(
         .target(name: "PortkeyTransport", dependencies: ["PortkeyProtocol"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "portkey-bench", dependencies: ["PortkeyProtocol", "PortkeyTransport"],
                           swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "quic-spike", dependencies: ["PortkeyTransport"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "PortkeyKitTests", dependencies: ["PortkeyProtocol", "PortkeyTransport"],
                     swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
