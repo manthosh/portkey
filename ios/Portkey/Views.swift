@@ -313,10 +313,10 @@ struct SettingsView: View {
                     Toggle("3-finger swipe switches Spaces", isOn: $store.spacesSwipe)
                 }
                 Section {
-                    Toggle("⌥Tab is the Mac app switcher", isOn: $store.optionTabSwitcher)
+                    Toggle("⌥Tab and ⌥Space work as ⌘Tab and ⌘Space", isOn: $store.optionTabSwitcher)
                     Picker("Show controls with", selection: $store.controlsTrigger) { ForEach(Store.ControlsTrigger.allCases) { Text($0.title).tag($0) } }
                 } header: { Text("Keyboard") } footer: {
-                    Text("iOS keeps ⌘Tab for itself, so ⌥Tab stands in for it. If keys like space or ⌘ don't reach the Mac, turn off Full Keyboard Access in Settings › Accessibility › Keyboards & Typing. The touchpad needs AssistiveTouch (Settings › Accessibility › Touch).")
+                    Text("iOS keeps ⌘Tab and ⌘Space for itself, so ⌥Tab (Mac app switcher) and ⌥Space (Mac Spotlight) stand in for them. If keys like space or ⌘ don't reach the Mac, turn off Full Keyboard Access in Settings › Accessibility › Keyboards & Typing. The touchpad needs AssistiveTouch (Settings › Accessibility › Touch).")
                 }
                 Section { Toggle("Show stats", isOn: $store.showStats) }
             }

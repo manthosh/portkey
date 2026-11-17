@@ -7,7 +7,7 @@ import PortkeyProtocol
 ///  * secondary click is a real indirect-pointer touch with the secondary button
 ///  * keys come through `pressesBegan` (iOS Full Keyboard Access must be off)
 ///  * the keyboard's touchpad gestures are shortcuts: pinch = ⌘ + keypad ±, 3/4-finger swipe = quick ⌘←/⌘→, rotate = junk
-///  * iOS keeps ⌘Tab; ⌥Tab drives the Mac app switcher instead
+///  * iOS keeps ⌘Tab and ⌘Space; ⌥Tab drives the Mac app switcher and ⌥Space opens the Mac's Spotlight instead
 final class InputView: UIView, UIPointerInteractionDelegate {
     var onInput: ((InputEvent) -> Void)?
     var onToggleControls: (() -> Void)?
@@ -598,6 +598,15 @@ final class InputView: UIView, UIPointerInteractionDelegate {
                 return
             }
             if inGestureBurst && (isArrowLR || isArrowUD) { swallowUps.insert(hid); return }
+            // iOS keeps ⌘Space (the phone's Spotlight), so ⌥Space opens the Mac's Spotlight instead
+            if s.optionTab, hid == 44, held.contains(226) || held.contains(230), !held.contains(227), !held.contains(231), !switcher {
+                let opt = held.contains(230) ? 230 : 226
+                key(opt, false, 0)
+                key(227, true, 0x100000); key(44, true, 0x100000); key(44, false, 0x100000); key(227, false, 0)
+                key(opt, true, 0x80000)                                    // the Mac's ⌥ matches the keyboard again
+                swallowUps.insert(hid)
+                return
+            }
             if s.optionTab, hid == 43, held.contains(226) || held.contains(230), !switcher {
                 switcher = true
                 key(held.contains(230) ? 230 : 226, false, 0)
