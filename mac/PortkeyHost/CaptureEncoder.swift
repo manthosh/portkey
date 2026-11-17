@@ -25,6 +25,13 @@ final class CaptureEncoder: NSObject, SCStreamOutput, @unchecked Sendable {
     }
 
     func requestKeyframe() { lock.lock(); forceKey = true; lock.unlock() }
+    /// target bitrate (bits/s); settable live — the session lowers it when the link can't keep up
+    var bitrate = 12_000_000 { didSet { if let s = session { Self.applyBitrate(s, bitrate) } } }
+    private static func applyBitrate(_ enc: VTCompressionSession, _ bps: Int) {
+        VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_AverageBitRate, value: bps as CFNumber)
+        // hard cap: 1.5× the average over any 1 s, so a busy screen (or the lock screen's moving wallpaper) can't burst past the link
+        VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_DataRateLimits, value: [bps * 3 / 16, 1] as CFArray)
+    }
     func drainEncodeStats() -> [Double] { lock.lock(); defer { encodeMs = []; lock.unlock() }; return encodeMs }
 
     func start() async throws {
@@ -36,7 +43,7 @@ final class CaptureEncoder: NSObject, SCStreamOutput, @unchecked Sendable {
         guard st == noErr, let enc = s else { throw NSError(domain: "Portkey", code: Int(st), userInfo: [NSLocalizedDescriptionKey: "HEVC encoder unavailable"]) }
         VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_AverageBitRate, value: 20_000_000 as CFNumber)
+        Self.applyBitrate(enc, bitrate)
         VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: 60 as CFNumber)
         VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 1200 as CFNumber)
         VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, value: kCFBooleanTrue)
