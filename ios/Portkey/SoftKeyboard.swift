@@ -10,7 +10,7 @@ final class SoftKeyboardView: UIView, UIKeyInput {
     var onDone: (() -> Void)?
 
     private var sticky: UInt32 = 0
-    private var stickyButtons: [UInt32: UIButton] = [:]
+    private var stickyButtons: [UInt32: [UIButton]] = [:]
 
     override var canBecomeFirstResponder: Bool { true }
     var hasText: Bool { true }
@@ -42,10 +42,22 @@ final class SoftKeyboardView: UIView, UIKeyInput {
         for p in presses { if let k = p.key { onHardwarePress?(k.keyCode.rawValue, false) } }
     }
 
-    // MARK: accessory row
-    override var inputAccessoryView: UIView? { accessory }
+    // MARK: key row (esc, tab, sticky ⌘ ⌥ ⌃, arrows, Done)
+    /// false = no row above the iOS keyboard (the half-fold layout shows its own copy in the bottom screen)
+    var useAccessory = true { didSet { if useAccessory != oldValue, isFirstResponder { reloadInputViews() } } }
+    override var inputAccessoryView: UIView? { useAccessory ? accessory : nil }
     private lazy var accessory: UIView = {
         let bar = UIInputView(frame: CGRect(x: 0, y: 0, width: 0, height: 48), inputViewStyle: .keyboard)
+        let stack = makeKeyRow(); bar.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
+            stack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+        ])
+        return bar
+    }()
+    /// a row of the extra keys; can be made more than once (all copies share the sticky modifiers)
+    func makeKeyRow() -> UIStackView {
         let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 6; stack.distribution = .fillProportionally
         stack.translatesAutoresizingMaskIntoConstraints = false
         func button(_ title: String, _ action: @escaping () -> Void) -> UIButton {
@@ -60,30 +72,26 @@ final class SoftKeyboardView: UIView, UIKeyInput {
         _ = button("esc") { [weak self] in self?.press(41, extra: 0) }
         _ = button("tab") { [weak self] in self?.press(43, extra: 0) }
         for (title, flag) in [("⌘", UInt32(0x100000)), ("⌥", 0x80000), ("⌃", 0x40000)] {
-            stickyButtons[flag] = button(title) { [weak self] in
+            stickyButtons[flag, default: []].append(button(title) { [weak self] in
                 guard let self else { return }
                 self.sticky ^= flag; self.refreshSticky()
-            }
+            })
         }
         _ = button("←") { [weak self] in self?.press(80, extra: 0) }
         _ = button("↑") { [weak self] in self?.press(82, extra: 0) }
         _ = button("↓") { [weak self] in self?.press(81, extra: 0) }
         _ = button("→") { [weak self] in self?.press(79, extra: 0) }
         _ = button("Done") { [weak self] in self?.onDone?() }
-        bar.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
-            stack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-        ])
-        return bar
-    }()
+        return stack
+    }
     private func refreshSticky() {
-        for (flag, b) in stickyButtons {
-            var c = b.configuration ?? .gray()
-            c.baseBackgroundColor = sticky & flag != 0 ? .tintColor : nil
-            c.baseForegroundColor = sticky & flag != 0 ? .white : nil
-            b.configuration = c
+        for (flag, bs) in stickyButtons {
+            for b in bs {
+                var c = b.configuration ?? .gray()
+                c.baseBackgroundColor = sticky & flag != 0 ? .tintColor : nil
+                c.baseForegroundColor = sticky & flag != 0 ? .white : nil
+                b.configuration = c
+            }
         }
     }
 

@@ -10,6 +10,13 @@ final class InputInjector {
     private var lastDown: (t: CFTimeInterval, p: CGPoint, b: Int)?
     private var clicks = 1
     private var carry = CGPoint.zero
+    /// Modifier keys the phone is holding right now. Mouse and scroll events carry exactly these: left alone they pick
+    /// up the HID system's modifier state, which a ⌃-flagged shortcut (e.g. the 3-finger ⌃→) can leave set — and a
+    /// click with ⌃ is a right click.
+    private var heldModifiers = Set<UInt16>()
+    private static let modifierFlag: [UInt16: UInt64] = [55: 0x100000, 54: 0x100000, 56: 0x20000, 60: 0x20000,
+                                                         58: 0x80000, 61: 0x80000, 59: 0x40000, 62: 0x40000, 63: 0x800000]
+    private var mouseFlags: CGEventFlags { CGEventFlags(rawValue: heldModifiers.reduce(0) { $0 | (Self.modifierFlag[$1] ?? 0) }) }
     var displayID: CGDirectDisplayID = 0
     var invertScroll = false
 
@@ -38,8 +45,9 @@ final class InputInjector {
     }
     private func move(_ x: Float, _ y: Float) {
         let type: CGEventType = down[0] ? .leftMouseDragged : down[1] ? .rightMouseDragged : .mouseMoved
-        CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point(x, y), mouseButton: down[1] && !down[0] ? .right : .left)?
-            .post(tap: .cghidEventTap)
+        guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point(x, y), mouseButton: down[1] && !down[0] ? .right : .left) else { return }
+        e.flags = mouseFlags
+        e.post(tap: .cghidEventTap)
     }
     private func button(_ b: Int, _ isDown: Bool, _ x: Float, _ y: Float) {
         let p = point(x, y)
@@ -52,6 +60,7 @@ final class InputInjector {
         let type: CGEventType = b == 0 ? (isDown ? .leftMouseDown : .leftMouseUp) : (isDown ? .rightMouseDown : .rightMouseUp)
         let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: b == 0 ? .left : .right)
         e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+        e?.flags = mouseFlags
         e?.post(tap: .cghidEventTap)
     }
     private func scroll(_ dx: Float, _ dy: Float, _ phase: ScrollPhase) {
@@ -60,6 +69,7 @@ final class InputInjector {
         carry = CGPoint(x: sx - ix, y: sy - iy)
         guard let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: Int32(iy), wheel2: Int32(ix), wheel3: 0) else { return }
         e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        e.flags = mouseFlags
         e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(sy))
         e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(sx))
         e.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(iy))
@@ -93,6 +103,7 @@ final class InputInjector {
 
     private func key(_ code: UInt16, _ isDown: Bool, _ flags: UInt32) {
         let isModifier = (54 ... 63).contains(code)
+        if isModifier { if isDown { heldModifiers.insert(code) } else { heldModifiers.remove(code) } }
         if isDown && !isModifier { startRepeat(code, flags) }
         else if !isDown && code == repeatCode { stopRepeat() }
         post(code, isDown, flags, autorepeat: false)

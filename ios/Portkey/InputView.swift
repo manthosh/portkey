@@ -37,6 +37,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         return v
     }()
     private let softKeyboard = SoftKeyboardView()
+    private lazy var inlineKeyRow: UIStackView = softKeyboard.makeKeyRow()
     var softKeyboardVisible: Bool { softKeyboard.isFirstResponder }
     var onSoftKeyboardChange: ((Bool) -> Void)?
     func showSoftKeyboard(_ show: Bool) {
@@ -172,22 +173,29 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if isSplit {
             let hinge = bounds.midY
-            if let kb = keyboardTop, kb < hinge + 120 {
-                // the keyboard covers the touchpad: the Mac's half becomes the touchpad (touch mode already reads
-                // fingers anywhere), and the picture stays clear of the keyboard's key row
-                clipLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(kb - 4, 100))
+            clipLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hinge - 4)
+            if let kb = keyboardTop, kb < hinge + 140 {
+                // the keyboard covers the touchpad: its extra keys go in the bottom screen above it, and the Mac's
+                // half becomes the touchpad (touch mode reads fingers anywhere)
+                if inlineKeyRow.superview == nil { addSubview(inlineKeyRow); inlineKeyRow.translatesAutoresizingMaskIntoConstraints = true }
+                let rowY = max(hinge + 6, min(kb - 50, hinge + 20))
+                inlineKeyRow.frame = CGRect(x: 10, y: rowY, width: bounds.width - 20, height: 40)
+                inlineKeyRow.isHidden = false
                 padView.isHidden = true
             } else {
+                inlineKeyRow.isHidden = true
                 clipLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hinge - 4)
                 let bottomInset = max(safeAreaInsets.bottom, 12)
                 padView.frame = CGRect(x: 14, y: hinge + 14, width: bounds.width - 28, height: bounds.maxY - hinge - 14 - bottomInset - 56)
                 padView.isHidden = false
             }
         } else {
+            inlineKeyRow.isHidden = true
             clipLayer.frame = keyboardTop.map { CGRect(x: 0, y: 0, width: bounds.width, height: max($0 - 4, 100)) } ?? bounds
             padView.isHidden = true
         }
         CATransaction.commit()
+        softKeyboard.useAccessory = !isSplit
         layoutVideo()
         reportSplit()
     }
@@ -218,7 +226,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         onInput?(.move(x: Float(cursor.x), y: Float(cursor.y)))
         follow()
     }
-    private func buttonAtCursor(_ b: UInt8, _ down: Bool) { onInput?(.button(button: b, down: down, x: Float(cursor.x), y: Float(cursor.y))) }
+    private func buttonAtCursor(_ b: UInt8, _ down: Bool) { if down { print("[pk] click b=\(b) via touch-mode fingers max=\(maxFingers)") }; onInput?(.button(button: b, down: down, x: Float(cursor.x), y: Float(cursor.y))) }
     private func button(_ b: UInt8, _ down: Bool, _ p: CGPoint) { let (x, y) = norm(p); onInput?(.button(button: b, down: down, x: x, y: y)) }
 
     // MARK: pointer
@@ -245,6 +253,10 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         return t.majorRadius < 16
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            let p = t.location(in: self), h = lastHover.map { String(format: "hover(%.0f,%.0f) %.2fs ago", $0.p.x, $0.p.y, CACurrentMediaTime() - $0.t) } ?? "no hover"
+            print(String(format: "[pk] began type=%d r=%.1f at(%.0f,%.0f) mask=%d all=%d touchMode=%d %@", t.type.rawValue, t.majorRadius, p.x, p.y, event?.buttonMask.rawValue ?? -1, event?.allTouches?.count ?? -1, touchMode ? 1 : 0, h))
+        }
         if touchMode {
             for t in touches where t.type == .direct && (isTouchpadClick(t) || isStrayTouchpadTap(t)) { pointerTouches.insert(ObjectIdentifier(t)) }
             fingersBegan(touches.filter(isFinger))
@@ -259,6 +271,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             else if isTouchpadClick(t) { b = 0; p = lastHover!.p }
             else { panTouch = (ObjectIdentifier(t), t.location(in: self)); continue }   // finger on the glass: pans when zoomed
             pressed[ObjectIdentifier(t)] = (b, p)
+            print("[pk] click b=\(b) via pointer path type=\(t.type.rawValue)")
             button(b, true, p)
             if b == 0, settings().trigger == .longPress { armHold(t, at: p) }
         }
