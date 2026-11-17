@@ -63,22 +63,40 @@ final class SoftKeyboardView: UIView, UIKeyInput {
     override var inputAccessoryView: UIView? { useAccessory ? accessory : nil }
     private lazy var accessory: UIView = {
         let bar = UIInputView(frame: CGRect(x: 0, y: 0, width: 0, height: 48), inputViewStyle: .keyboard)
-        let stack = makeKeyRow(); bar.addSubview(stack)
+        let row = makeKeyRow(); bar.addSubview(row)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
-            stack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            row.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
+            row.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            row.heightAnchor.constraint(equalToConstant: 40),
         ])
         return bar
     }()
-    /// a row of the extra keys; can be made more than once (all copies share the sticky modifiers)
-    func makeKeyRow() -> UIStackView {
-        let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 6; stack.distribution = .fillProportionally
+    /// a row of the extra keys; can be made more than once (all copies share the sticky modifiers).
+    /// Keys keep their natural width on one line; on a narrow screen (folded) the row scrolls sideways.
+    func makeKeyRow() -> UIView {
+        let scroll = UIScrollView(); scroll.showsHorizontalScrollIndicator = false; scroll.alwaysBounceHorizontal = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false; scroll.delaysContentTouches = false
+        let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 6; stack.distribution = .fill; stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+            // fill the width when there's room
+            stack.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor),
+        ])
         func button(_ title: String, _ action: @escaping () -> Void) -> UIButton {
             var c = UIButton.Configuration.gray(); c.title = title; c.cornerStyle = .medium
-            c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+            c.titleLineBreakMode = .byClipping
+            c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
             let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+            b.titleLabel?.numberOfLines = 1
+            b.setContentCompressionResistancePriority(.required, for: .horizontal)
+            b.setContentHuggingPriority(.defaultLow, for: .horizontal)
             stack.addArrangedSubview(b); return b
         }
         let hide = button("") { [weak self] in self?.onDone?() }
@@ -97,7 +115,7 @@ final class SoftKeyboardView: UIView, UIKeyInput {
         _ = button("↓") { [weak self] in self?.press(81, extra: 0) }
         _ = button("→") { [weak self] in self?.press(79, extra: 0) }
         _ = button("Done") { [weak self] in self?.onDone?() }
-        return stack
+        return scroll
     }
     private func refreshSticky() {
         for (flag, bs) in stickyButtons {

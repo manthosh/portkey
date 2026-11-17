@@ -37,7 +37,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         return v
     }()
     private let softKeyboard = SoftKeyboardView()
-    private lazy var inlineKeyRow: UIStackView = softKeyboard.makeKeyRow()
+    private lazy var inlineKeyRow: UIView = softKeyboard.makeKeyRow()
     var softKeyboardVisible: Bool { softKeyboard.isFirstResponder }
     var onSoftKeyboardChange: ((Bool) -> Void)?
     func showSoftKeyboard(_ show: Bool) {
