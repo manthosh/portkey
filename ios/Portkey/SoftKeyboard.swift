@@ -54,6 +54,9 @@ final class SoftKeyboardView: UIView, UIKeyInput {
             let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
             stack.addArrangedSubview(b); return b
         }
+        let hide = button("") { [weak self] in self?.onDone?() }
+        var hc = hide.configuration ?? .gray(); hc.title = nil; hc.image = UIImage(systemName: "keyboard.chevron.compact.down"); hide.configuration = hc
+        hide.accessibilityLabel = "Hide keyboard"
         _ = button("esc") { [weak self] in self?.press(41, extra: 0) }
         _ = button("tab") { [weak self] in self?.press(43, extra: 0) }
         for (title, flag) in [("⌘", UInt32(0x100000)), ("⌥", 0x80000), ("⌃", 0x40000)] {

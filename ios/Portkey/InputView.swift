@@ -51,6 +51,8 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     init(layer: AVSampleBufferDisplayLayer) {
         videoLayer = layer
         super.init(frame: .zero)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardFrameChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardFrameChanged(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         backgroundColor = .black
         clipLayer.masksToBounds = true
         clipLayer.addSublayer(layer)
@@ -154,17 +156,35 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         }
     }
 
+    /// top of the on-screen keyboard (incl. its key row) in view coordinates; nil when it's hidden
+    private var keyboardTop: CGFloat?
+    @objc private func keyboardFrameChanged(_ n: Notification) {
+        var top: CGFloat? = nil
+        if n.name != UIResponder.keyboardWillHideNotification, softKeyboard.isFirstResponder,
+           let f = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue, let w = window {
+            let r = convert(w.convert(f, from: nil), from: w)
+            if r.height > 0, r.minY < bounds.maxY { top = r.minY }
+        }
+        if top != keyboardTop { keyboardTop = top; setNeedsLayout() }
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if isSplit {
             let hinge = bounds.midY
-            clipLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hinge - 4)
-            let bottomInset = max(safeAreaInsets.bottom, 12)
-            padView.frame = CGRect(x: 14, y: hinge + 14, width: bounds.width - 28, height: bounds.maxY - hinge - 14 - bottomInset - 56)
-            padView.isHidden = false
+            if let kb = keyboardTop, kb < hinge + 120 {
+                // the keyboard covers the touchpad: the Mac's half becomes the touchpad (touch mode already reads
+                // fingers anywhere), and the picture stays clear of the keyboard's key row
+                clipLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(kb - 4, 100))
+                padView.isHidden = true
+            } else {
+                clipLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hinge - 4)
+                let bottomInset = max(safeAreaInsets.bottom, 12)
+                padView.frame = CGRect(x: 14, y: hinge + 14, width: bounds.width - 28, height: bounds.maxY - hinge - 14 - bottomInset - 56)
+                padView.isHidden = false
+            }
         } else {
-            clipLayer.frame = bounds
+            clipLayer.frame = keyboardTop.map { CGRect(x: 0, y: 0, width: bounds.width, height: max($0 - 4, 100)) } ?? bounds
             padView.isHidden = true
         }
         CATransaction.commit()
@@ -216,10 +236,22 @@ final class InputView: UIView, UIPointerInteractionDelegate {
 
     private var pressed: [ObjectIdentifier: (button: UInt8, start: CGPoint)] = [:]
     private var holdTimer: Timer?
+    /// In touch mode, Acer touchpad clicks also arrive as direct touches (at the hover point, radius ≈ 44.5, plus a
+    /// stray radius ≈ 13 tap) — keep those out of the finger gestures so a click isn't read as a two-finger tap.
+    private var pointerTouches = Set<ObjectIdentifier>()
+    private func isFinger(_ t: UITouch) -> Bool { t.type == .direct && !pointerTouches.contains(ObjectIdentifier(t)) }
+    private func isStrayTouchpadTap(_ t: UITouch) -> Bool {
+        guard let h = lastHover, CACurrentMediaTime() - h.t < 2 else { return false }
+        return t.majorRadius < 16
+    }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if touchMode { fingersBegan(touches.filter { $0.type == .direct }) }
+        if touchMode {
+            for t in touches where t.type == .direct && (isTouchpadClick(t) || isStrayTouchpadTap(t)) { pointerTouches.insert(ObjectIdentifier(t)) }
+            fingersBegan(touches.filter(isFinger))
+        }
         for t in touches {
-            if touchMode && t.type == .direct { continue }
+            if touchMode && isFinger(t) { continue }
+            if touchMode && isStrayTouchpadTap(t) && !isTouchpadClick(t) { continue }
             claimKeyboard()
             let b: UInt8
             let p: CGPoint
@@ -233,7 +265,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     }
     private var panTouch: (id: ObjectIdentifier, last: CGPoint)?
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if touchMode { fingersMoved(touches.filter { $0.type == .direct }) }
+        if touchMode { fingersMoved(touches.filter(isFinger)) }
         if !touchMode, zoom > 1.01, !pinchEngaged, let pt = panTouch, let t = touches.first(where: { ObjectIdentifier($0) == pt.id }) {
             let p = t.location(in: self), f = videoLayer.frame
             viewCenter.x = min(max(viewCenter.x - (p.x - pt.last.x) / f.width, 0), 1)
@@ -247,7 +279,8 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if touchMode { fingersEnded(touches.filter { $0.type == .direct }) }
+        if touchMode { fingersEnded(touches.filter(isFinger)) }
+        defer { for t in touches { pointerTouches.remove(ObjectIdentifier(t)) } }
         if let pt = panTouch, touches.contains(where: { ObjectIdentifier($0) == pt.id }) { panTouch = nil }
         holdTimer?.invalidate()
         for t in touches { if let s = pressed.removeValue(forKey: ObjectIdentifier(t)) { button(s.button, false, t.location(in: self)) } }
