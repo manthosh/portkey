@@ -179,15 +179,19 @@ final class PhoneSession {
         HostLog.write("phone authenticated: \(h.deviceName) \(Int(h.pointsWide))×\(Int(h.pointsHigh)) pt")
         guard CGPreflightScreenCaptureAccess() else { refuse("Screen Recording isn't allowed for Portkey Host on this Mac."); return }
         if !InputInjector.isTrusted { service.sessionStats("Accessibility not allowed: the phone can watch but not control") }
-        if Self.screenLocked() { startLocked(); return }
-
         // phone window size in points, kept even and within what macOS accepts
         let w = Int(h.pointsWide.rounded()) & ~1, ht = Int(h.pointsHigh.rounded()) & ~1
+        baseSize = (max(w, 800), max(ht, 568))
+        if Self.screenLocked() { startLocked(); return }
+        startVirtualDisplay()
+    }
+
+    /// the phone-sized virtual display, mirrored by the real ones (the normal, unlocked path)
+    private func startVirtualDisplay() {
         helper.onLog = { [weak service] s in HostLog.write("display helper: \(s)"); Task { @MainActor in service?.lastEvent = "display: \(s)" } }
         helper.onEnded = { [weak self] why in Task { @MainActor in self?.end("display: \(why)") } }
         helper.onReady = { [weak self] r in Task { @MainActor in self?.displayReady(r) } }
         helper.onResized = { [weak self] r in Task { @MainActor in self?.displayResized(r) } }
-        baseSize = (max(w, 800), max(ht, 568))
         let alt = SizeRequest.halfFold
         do { try helper.start(pointsWide: baseSize.0, pointsHigh: baseSize.1, mirror: true,
                               alternates: baseSize == (alt.pointsWide, alt.pointsHigh) ? [] : [(alt.pointsWide, alt.pointsHigh)]) }
@@ -197,11 +201,12 @@ final class PhoneSession {
     // MARK: locked Mac
     // The app keeps running in the logged-in session while the Mac is locked, and can still capture the screen and
     // inject input there (spike 2026-11-17). So a locked Mac streams its real main display — no virtual display, no
-    // display changes of any kind while locked — and when it's unlocked the phone reconnects into the normal path.
+    // display changes of any kind while locked — and once it's unlocked the same session switches to the phone-sized display.
     nonisolated static func screenLocked() -> Bool {
         ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false
     }
     private var lockedMode = false
+    private var pendingSize: SizeRequest?          // a half-fold request that arrived while locked
     private var userActivity: IOPMAssertionID = 0
     /// counts as user activity: wakes the display and keeps the lock screen from turning it off
     private func pokeDisplay() {
@@ -237,6 +242,14 @@ final class PhoneSession {
         guard !ended, let service else { return }
         HostLog.write("display ready: \(r.pointsWide)×\(r.pointsHigh) pt, \(r.pixelsWide)×\(r.pixelsHigh) px")
         injector.displayID = r.displayID
+        if live {
+            // already streaming (the lock screen): switch the picture over to the new display in this session
+            Task { @MainActor in
+                await self.startCapture(r)
+                if let p = self.pendingSize { self.pendingSize = nil; self.requestSize(p) }
+            }
+            return
+        }
         Task { @MainActor in
             guard await self.startCapture(r) else { return }
             self.activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
@@ -283,8 +296,8 @@ final class PhoneSession {
     }
 
     private func requestSize(_ r: SizeRequest) {
-        guard live, !ended, !lockedMode else { return }
-        guard !Self.screenLocked() else { HostLog.write("resize ignored: the Mac is locked"); return }
+        guard live, !ended else { return }
+        guard !lockedMode, !Self.screenLocked() else { pendingSize = r; HostLog.write("resize deferred: the Mac is locked"); return }
         // only the sizes registered with the helper: the phone's own size, or the half-fold minimum
         let want = (r.pointsWide, r.pointsHigh) == (SizeRequest.halfFold.pointsWide, SizeRequest.halfFold.pointsHigh)
             ? (r.pointsWide, r.pointsHigh) : baseSize
@@ -308,12 +321,15 @@ final class PhoneSession {
         if silentFor > 6 { end(String(format: "no word from the phone for %.0f s", silentFor)); return }
         if lockedMode {
             if !Self.screenLocked() {
-                HostLog.write("Mac unlocked: asking the phone to reconnect")
-                transport.send(Framing.encode(.reconnect, Data("The Mac was unlocked".utf8)))
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in MainActor.assumeIsolated { self?.end("Mac unlocked") } }
-                return
+                // unlocked: bring up the phone-sized display; the lock-screen stream keeps going until it's ready
+                HostLog.write("Mac unlocked: switching to the phone-sized display")
+                lockedMode = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    MainActor.assumeIsolated { if let self, !self.ended, !Self.screenLocked() { self.startVirtualDisplay() } else { self?.lockedMode = true } }
+                }
+            } else {
+                pokeDisplay()
             }
-            pokeDisplay()
         }
         stateLock.lock()
         let lat = latencies.sorted(); latencies = []
