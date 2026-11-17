@@ -197,6 +197,18 @@ struct SessionView: View {
                 if showControls { controlsBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
             }
             .padding(.top, 6).padding(.bottom, 12)
+
+            // full screen + touch controls: a small keyboard button in the corner (the half-fold layout has its own)
+            if touchMode, !split, !softKeyboard, !showControls, case .live = session.phase {
+                VStack { Spacer(); HStack { Spacer()
+                    Button { softKeyboard = true } label: {
+                        Image(systemName: "keyboard").font(.title3).frame(width: 48, height: 48)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("Keyboard").focusable(false)
+                }}
+                .padding(16)
+            }
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .onChange(of: session.phase) { _, p in
@@ -222,7 +234,7 @@ struct SessionView: View {
         HStack(spacing: 4) {
             barButton(touchMode ? "Touchpad" : "Touch", touchMode ? "rectangle.and.hand.point.up.left" : "hand.tap") {
                 touchMode.toggle()
-                if touchMode { flash("Touch mode: drag to move · tap to click · two fingers to scroll or right-click · touch, pause, drag to drag") }
+                if touchMode { flash("Touch mode: drag to move · tap to click · two fingers to scroll or right-click · three fingers to switch Spaces / Mission Control") }
             }
             barButton("Keyboard", "keyboard") { softKeyboard.toggle(); showControls = false }
             barButton("Stats", "chart.bar") { store.showStats.toggle() }

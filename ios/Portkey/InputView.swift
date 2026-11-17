@@ -272,10 +272,22 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     private var touchDragging = false
     private var touchScrolling = false
     private var dragTimer: Timer?
+    private var threeDelta = CGPoint.zero
+    private var threeFired = false
+    /// 3-finger swipe → the Mac's own shortcuts: left/right = next/previous Space, up = Mission Control, down = App Exposé
+    private func threeFingerSwipe(_ d: CGPoint) {
+        let horizontal = abs(d.x) > abs(d.y)
+        let (code, label): (UInt16, String) = horizontal
+            ? (d.x < 0 ? (124, "→ next Space") : (123, "← previous Space"))       // fingers left = Space to the right
+            : (d.y < 0 ? (126, "Mission Control") : (125, "App Exposé"))
+        onInput?(.key(code: code, down: true, flags: 0x40000)); onInput?(.key(code: code, down: false, flags: 0x40000))
+        onNote?(label)
+    }
     private func resetFingers() {
         if touchDragging { buttonAtCursor(0, false) }
         if touchScrolling { scroll(0, 0, .ended) }
         fingers = [:]; maxFingers = 0; gestureMoved = false; touchDragging = false; touchScrolling = false; dragTimer?.invalidate()
+        threeDelta = .zero; threeFired = false
     }
     private func fingersBegan(_ ts: Set<UITouch>) {
         guard !ts.isEmpty else { return }
@@ -298,6 +310,14 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         }
         guard n > 0, !pinchEngaged else { return }
         d.x /= n; d.y /= n
+        if maxFingers >= 3 {
+            // three fingers: never move the cursor or scroll; fire once when the swipe is long enough
+            if touchScrolling { scroll(0, 0, .ended); touchScrolling = false }
+            gestureMoved = true; dragTimer?.invalidate()
+            threeDelta.x += d.x; threeDelta.y += d.y
+            if !threeFired, hypot(threeDelta.x, threeDelta.y) > 70 { threeFired = true; threeFingerSwipe(threeDelta) }
+            return
+        }
         if !gestureMoved, hypot(d.x, d.y) > 2 { gestureMoved = true; dragTimer?.invalidate() }
         guard gestureMoved else { return }
         if fingers.count >= 2 {
@@ -313,10 +333,13 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         if touchDragging { buttonAtCursor(0, false) }
         else if touchScrolling { scroll(0, 0, .ended) }
         else if !gestureMoved && !pinchEngaged {
-            let b: UInt8 = maxFingers >= 2 ? 1 : 0                  // tap = click, two-finger tap = right click
-            buttonAtCursor(b, true); buttonAtCursor(b, false)
+            if maxFingers <= 2 {
+                let b: UInt8 = maxFingers == 2 ? 1 : 0              // tap = click, two-finger tap = right click
+                buttonAtCursor(b, true); buttonAtCursor(b, false)
+            }
         }
         maxFingers = 0; gestureMoved = false; touchDragging = false; touchScrolling = false
+        threeDelta = .zero; threeFired = false
     }
 
     // MARK: scroll (phases + phone-side momentum)
