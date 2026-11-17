@@ -15,6 +15,8 @@ final class SessionController: ObservableObject {
     @Published private(set) var videoSize = CGSize.zero
     /// the Mac's tap-to-drag style, so double-tap-drag on the phone behaves like the Mac's own trackpad
     private(set) var dragStyle = (tapToDrag: false, lock: false)
+    /// the Mac asked for a fresh session (it was unlocked during a lock-screen session)
+    @Published private(set) var reconnectRequested = false
 
     let layer = AVSampleBufferDisplayLayer()
     private(set) var mac: SavedMac
@@ -113,6 +115,8 @@ final class SessionController: ObservableObject {
                     self.store.upsert(self.mac)
                 }
             }
+        case .reconnect:
+            Task { @MainActor in self.reconnectRequested = true; self.client?.close() }
         case .refused:
             let why = String(data: p, encoding: .utf8) ?? "Refused"
             Task { @MainActor in self.phase = .ended(why); self.client?.close() }

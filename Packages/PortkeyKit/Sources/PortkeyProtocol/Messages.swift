@@ -26,6 +26,8 @@ public enum MessageType: UInt8, Sendable {
     case sessionInfo = 53     // SessionInfo (JSON): display size, scale, mode
     case paired = 54          // PairResult (JSON): the token this phone uses from now on
     case refused = 55         // UTF-8 reason (bad code, unknown device, locked, busy…); the host then closes
+    case reconnect = 56       // UTF-8 reason; the host is ending this session and the phone should connect again
+                              // right away (e.g. the Mac was unlocked: the lock-screen session gives way to a normal one)
 }
 
 public enum ScrollPhase: UInt8, Sendable {

@@ -1,3 +1,5 @@
+import ScreenCaptureKit
+import IOKit.pwr_mgt
 import AppKit
 import Combine
 import Network
@@ -175,11 +177,9 @@ final class PhoneSession {
         }
         authenticated = true
         HostLog.write("phone authenticated: \(h.deviceName) \(Int(h.pointsWide))×\(Int(h.pointsHigh)) pt")
-        if ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false {
-            refuse("This Mac is locked. Unlock it, then connect again."); return     // lock-screen streaming comes later
-        }
         guard CGPreflightScreenCaptureAccess() else { refuse("Screen Recording isn't allowed for Portkey Host on this Mac."); return }
         if !InputInjector.isTrusted { service.sessionStats("Accessibility not allowed: the phone can watch but not control") }
+        if Self.screenLocked() { startLocked(); return }
 
         // phone window size in points, kept even and within what macOS accepts
         let w = Int(h.pointsWide.rounded()) & ~1, ht = Int(h.pointsHigh.rounded()) & ~1
@@ -192,6 +192,45 @@ final class PhoneSession {
         do { try helper.start(pointsWide: baseSize.0, pointsHigh: baseSize.1, mirror: true,
                               alternates: baseSize == (alt.pointsWide, alt.pointsHigh) ? [] : [(alt.pointsWide, alt.pointsHigh)]) }
         catch { refuse(error.localizedDescription) }
+    }
+
+    // MARK: locked Mac
+    // The app keeps running in the logged-in session while the Mac is locked, and can still capture the screen and
+    // inject input there (spike 2026-11-17). So a locked Mac streams its real main display — no virtual display, no
+    // display changes of any kind while locked — and when it's unlocked the phone reconnects into the normal path.
+    nonisolated static func screenLocked() -> Bool {
+        ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false
+    }
+    private var lockedMode = false
+    private var userActivity: IOPMAssertionID = 0
+    /// counts as user activity: wakes the display and keeps the lock screen from turning it off
+    private func pokeDisplay() {
+        _ = IOPMAssertionDeclareUserActivity("Portkey lock-screen session" as CFString, kIOPMUserActiveLocal, &userActivity)
+    }
+    private func startLocked() {
+        lockedMode = true
+        HostLog.write("Mac is locked: streaming the lock screen")
+        Task { @MainActor in
+            for _ in 0 ..< 16 {
+                guard !self.ended else { return }
+                self.pokeDisplay()
+                let main = CGMainDisplayID()
+                let shareable = (try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true))?.displays ?? []
+                if CGDisplayIsAsleep(main) == 0, shareable.contains(where: { $0.displayID == main }), let r = Self.realDisplay(main) {
+                    self.displayReady(r); return
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            self.refuse("The Mac is locked and its display didn't wake up.")
+        }
+    }
+    /// a real display at its current mode, the stream capped to a size the phone can use
+    nonisolated static func realDisplay(_ id: CGDirectDisplayID) -> DisplayHelperClient.Ready? {
+        guard let m = CGDisplayCopyDisplayMode(id) else { return nil }
+        var pw = m.pixelWidth, ph = m.pixelHeight
+        let cap = 3200
+        if pw > cap { ph = ph * cap / pw; pw = cap }
+        return .init(displayID: id, pointsWide: m.width, pointsHigh: m.height, pixelsWide: pw & ~1, pixelsHigh: ph & ~1)
     }
 
     private func displayReady(_ r: DisplayHelperClient.Ready) {
@@ -236,7 +275,7 @@ final class PhoneSession {
         }
         capture = enc
         let info = SessionInfo(pointsWide: r.pointsWide, pointsHigh: r.pointsHigh, pixelsWide: r.pixelsWide, pixelsHigh: r.pixelsHigh,
-                               mode: "mirror", transport: transport.kind.rawValue,
+                               mode: lockedMode ? "locked" : "mirror", transport: transport.kind.rawValue,
                                tapToDrag: Self.trackpadPref("Dragging"), dragLock: Self.trackpadPref("DragLock"))
         transport.send(Framing.encode(.sessionInfo, (try? JSONEncoder().encode(info)) ?? Data()))
         do { try await enc.start(); return true }
@@ -244,7 +283,8 @@ final class PhoneSession {
     }
 
     private func requestSize(_ r: SizeRequest) {
-        guard live, !ended else { return }
+        guard live, !ended, !lockedMode else { return }
+        guard !Self.screenLocked() else { HostLog.write("resize ignored: the Mac is locked"); return }
         // only the sizes registered with the helper: the phone's own size, or the half-fold minimum
         let want = (r.pointsWide, r.pointsHigh) == (SizeRequest.halfFold.pointsWide, SizeRequest.halfFold.pointsHigh)
             ? (r.pointsWide, r.pointsHigh) : baseSize
@@ -266,6 +306,15 @@ final class PhoneSession {
         stateLock.unlock()
         // the phone answers pings and acks frames; 6 s of silence = it's gone (backgrounded, out of range, half-open TCP)
         if silentFor > 6 { end(String(format: "no word from the phone for %.0f s", silentFor)); return }
+        if lockedMode {
+            if !Self.screenLocked() {
+                HostLog.write("Mac unlocked: asking the phone to reconnect")
+                transport.send(Framing.encode(.reconnect, Data("The Mac was unlocked".utf8)))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in MainActor.assumeIsolated { self?.end("Mac unlocked") } }
+                return
+            }
+            pokeDisplay()
+        }
         stateLock.lock()
         let lat = latencies.sorted(); latencies = []
         let fps = Double(sentFrames) / 2, mbps = Double(sentBytes) * 8 / 2e6; sentFrames = 0; sentBytes = 0

@@ -15,3 +15,4 @@ spikes/vdisplay/diag
 Packages/*/.build/
 build-release/
 dist/
+spikes/lockscreen/lockspike

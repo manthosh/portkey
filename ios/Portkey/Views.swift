@@ -223,6 +223,7 @@ struct SessionView: View {
         }
         .task { try? await Task.sleep(for: .seconds(8)); hintExpired = true }
         .onChange(of: split) { _, on in session.requestHalfFoldSize(on) }
+        .onChange(of: session.reconnectRequested) { _, yes in if yes { onReconnect() } }
         .onAppear { if session.startWithTouchControls { touchMode = true } }
         // iOS may not close the socket when the app is suspended; hang up cleanly so the Mac restores its screen now
         .onChange(of: scenePhase) { _, p in

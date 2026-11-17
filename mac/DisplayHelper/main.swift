@@ -78,6 +78,13 @@ func end(_ reason: String, code: Int32) -> Never {
     if !ending {
         ending = true
         armed = false
+        // restoring the layout while locked fails (1014) and can leave the real display mirroring nothing:
+        // keep the display until the Mac is unlocked, then restore
+        if vid != 0 && isLocked() {
+            log("locked: keeping the display until unlock")
+            while isLocked() { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 1)) }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.0))
+        }
         if vid != 0 && !isLocked() {
             if mirrored { mirrored = false; _ = placeBeside() } else { _ = placeBeside() }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))

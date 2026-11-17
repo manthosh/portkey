@@ -57,7 +57,7 @@ a LaunchAgent with `LimitLoadToSessionType = [Aqua, LoginWindow]`).
 | Process | Runs as | Job |
 |---|---|---|
 | `portkeyd` (LaunchDaemon) | root, always | Listens on the Tailscale address only; pairing; session routing; starts the right agent |
-| Login-window agent | LoginWindow session | Capture + input at the lock screen, so you can unlock from the phone (streams the real display) |
+| Login-window agent | LoginWindow session | Not needed while logged in (the app streams a locked Mac itself); only for before-login, not built |
 | Menu bar app | user's Aqua session | UI (menu bar popover, Settings), capture, input injection, clipboard |
 | Display helper | user's Aqua session | Owns the virtual display; guard + watchdog; exits on disconnect |
 
@@ -94,4 +94,7 @@ Native SwiftUI + UIKit. VideoToolbox decode, Metal render.
 - AWDL (decided): the root daemon turns awdl0 off for the session and back on after; plus an adaptive jitter buffer on the phone.
 - Whether finger-on-glass and touchpad touches are separable in UIKit on the Duo (expected via `UITouch.type`; verify on device).
 - Minimum usable desktop width, in case a narrower folded mode is wanted later.
-- Capture behaviour at the lock screen from a LoginWindow agent on macOS 27.
+- ~~Capture behaviour at the lock screen~~ — answered 2026-11-17 (spikes/lockscreen): while the user is logged in and the
+  Mac is locked, Portkey Host itself can capture the lock screen (ScreenCaptureKit) and inject input into the password field.
+  No LoginWindow agent is needed for that case. The display sleeps a few seconds after locking (no shareable displays);
+  declaring user activity wakes it. Before anyone logs in (after a reboot) is still unsolved and out of scope.
