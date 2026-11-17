@@ -13,6 +13,7 @@ final class SoftKeyboardView: UIView, UIKeyInput {
     private var stickyButtons: [UInt32: [UIButton]] = [:]
 
     override var canBecomeFirstResponder: Bool { true }
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
     var hasText: Bool { true }
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none

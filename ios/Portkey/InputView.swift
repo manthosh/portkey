@@ -204,6 +204,8 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     /// call when the Mac's picture size changes (e.g. half-fold resize)
     func videoSizeChanged() { layoutVideo() }
     override var canBecomeFirstResponder: Bool { true }
+    /// no iOS 3-finger undo/redo/copy/paste: three fingers belong to the Mac
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil else { return }
@@ -255,6 +257,13 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if touchMode {
             for t in touches where t.type == .direct && (isTouchpadClick(t) || isStrayTouchpadTap(t)) { pointerTouches.insert(ObjectIdentifier(t)) }
+            // iOS can swallow touches (e.g. its own 3-finger editing gesture) without an ended/cancelled callback;
+            // drop any finger that isn't actually on the glass any more, so a stale count can't wedge the pointer
+            let live = Set((event?.allTouches ?? touches).filter { $0.phase != .ended && $0.phase != .cancelled }.map(ObjectIdentifier.init))
+            if fingers.keys.contains(where: { !live.contains($0) }) {
+                let stillDown = fingers.filter { live.contains($0.key) }
+                if stillDown.isEmpty { resetFingers() } else { fingers = stillDown }
+            }
             fingersBegan(touches.filter(isFinger))
         }
         for t in touches {
