@@ -95,12 +95,14 @@ func end(_ reason: String, code: Int32) -> Never {
     exit(code)
 }
 
+var loggedLocked = false
 func pump(_ seconds: Double) {
     let until = Date(timeIntervalSinceNow: seconds)
     while Date() < until {
         RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
         if armed && layoutBroken() { end("display layout changed unexpectedly", code: 2) }
-        if armed && isLocked() { log("session locked; keeping the display as is") }
+        if armed && isLocked() { if !loggedLocked { loggedLocked = true; log("session locked; keeping the display as is") } }
+        else if !isLocked() { loggedLocked = false }
     }
 }
 

@@ -112,6 +112,8 @@ final class PhoneSession {
     nonisolated(unsafe) private var sentFrames = 0
     nonisolated(unsafe) private var sentBytes = 0
     nonisolated(unsafe) private var phoneReport = ""
+    nonisolated(unsafe) private var inputCount = 0                         // input messages since the last tick (debug)
+    private var debugTicks = 0
     nonisolated(unsafe) private var lastHeard = monotonicNanos()        // any message from the phone
     private var live = false
     nonisolated private let stateLock = NSLock()
@@ -137,6 +139,7 @@ final class PhoneSession {
         case .hello:
             if let h = try? JSONDecoder().decode(HelloInfo.self, from: p) { Task { @MainActor in self.hello(h) } }
         case .pointerMove, .pointerButton, .scroll, .key:
+            stateLock.lock(); inputCount += 1; stateLock.unlock()
             if let e = InputEvent(type: type, payload: p) { Task { @MainActor in if self.authenticated { self.injector.handle(e) } } }
         case .ack:
             var r = ByteReader(p)
@@ -232,9 +235,11 @@ final class PhoneSession {
     /// a real display at its current mode, the stream capped to a size the phone can use
     nonisolated static func realDisplay(_ id: CGDirectDisplayID) -> DisplayHelperClient.Ready? {
         guard let m = CGDisplayCopyDisplayMode(id) else { return nil }
+        // the lock screen only needs to be readable: cap the stream at 1920×1200. A 5K-backed ultrawide (5120×2160)
+        // at 3200 px wide froze the phone's picture; the lock screen's moving wallpaper also costs ~20 Mb/s at 3K
         var pw = m.pixelWidth, ph = m.pixelHeight
-        let cap = 3200
-        if pw > cap { ph = ph * cap / pw; pw = cap }
+        let scale = min(1, min(1920 / Double(pw), 1200 / Double(ph)))
+        pw = Int(Double(pw) * scale); ph = Int(Double(ph) * scale)
         return .init(displayID: id, pointsWide: m.width, pointsHigh: m.height, pixelsWide: pw & ~1, pixelsHigh: ph & ~1)
     }
 
@@ -319,11 +324,17 @@ final class PhoneSession {
         stateLock.unlock()
         // the phone answers pings and acks frames; 6 s of silence = it's gone (backgrounded, out of range, half-open TCP)
         if silentFor > 6 { end(String(format: "no word from the phone for %.0f s", silentFor)); return }
+        stateLock.lock(); let inputs = inputCount; inputCount = 0; let dbgFrames = sentFrames, dbgBytes = sentBytes; stateLock.unlock()
+        if lockedMode || debugTicks > 0 {
+            debugTicks = max(0, debugTicks - 1)
+            HostLog.write("debug tick: locked=\(lockedMode) \(inputs) inputs, \(dbgFrames) frames \(dbgBytes / 1024) KB sent in 2 s, display=\(injector.displayID) main=\(CGMainDisplayID()) asleep=\(CGDisplayIsAsleep(CGMainDisplayID()))")
+        }
         if lockedMode {
             if !Self.screenLocked() {
                 // unlocked: bring up the phone-sized display; the lock-screen stream keeps going until it's ready
                 HostLog.write("Mac unlocked: switching to the phone-sized display")
                 lockedMode = false
+                debugTicks = 15
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                     MainActor.assumeIsolated { if let self, !self.ended, !Self.screenLocked() { self.startVirtualDisplay() } else { self?.lockedMode = true } }
                 }
