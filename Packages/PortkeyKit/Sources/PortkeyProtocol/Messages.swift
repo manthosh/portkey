@@ -86,9 +86,13 @@ public struct SessionInfo: Codable, Sendable {
     public var pointsWide: Int, pointsHigh: Int, pixelsWide: Int, pixelsHigh: Int
     public var mode: String            // "mirror"
     public var transport: String       // "quic" | "tcp"
-    public init(pointsWide: Int, pointsHigh: Int, pixelsWide: Int, pixelsHigh: Int, mode: String, transport: String) {
+    /// the Mac's Trackpad › Dragging style: tap to drag on, and whether it uses drag lock (nil from older hosts)
+    public var tapToDrag: Bool?
+    public var dragLock: Bool?
+    public init(pointsWide: Int, pointsHigh: Int, pixelsWide: Int, pixelsHigh: Int, mode: String, transport: String,
+                tapToDrag: Bool? = nil, dragLock: Bool? = nil) {
         self.pointsWide = pointsWide; self.pointsHigh = pointsHigh; self.pixelsWide = pixelsWide; self.pixelsHigh = pixelsHigh
-        self.mode = mode; self.transport = transport
+        self.mode = mode; self.transport = transport; self.tapToDrag = tapToDrag; self.dragLock = dragLock
     }
 }
 

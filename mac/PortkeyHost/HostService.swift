@@ -210,6 +210,14 @@ final class PhoneSession {
         }
     }
 
+    /// System Settings › Trackpad › Point & Click › Dragging style (com.apple.AppleMultitouchTrackpad)
+    nonisolated static func trackpadPref(_ key: String) -> Bool {
+        for domain in ["com.apple.AppleMultitouchTrackpad", "com.apple.driver.AppleBluetoothMultitouch.trackpad"] {
+            if let v = CFPreferencesCopyValue(key as CFString, domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? Int { return v != 0 }
+            if let v = CFPreferencesCopyAppValue(key as CFString, domain as CFString) as? Int { return v != 0 }
+        }
+        return false
+    }
     /// (Re)starts capture + encoding at the display's current size and tells the phone.
     @discardableResult
     private func startCapture(_ r: DisplayHelperClient.Ready) async -> Bool {
@@ -228,7 +236,8 @@ final class PhoneSession {
         }
         capture = enc
         let info = SessionInfo(pointsWide: r.pointsWide, pointsHigh: r.pointsHigh, pixelsWide: r.pixelsWide, pixelsHigh: r.pixelsHigh,
-                               mode: "mirror", transport: transport.kind.rawValue)
+                               mode: "mirror", transport: transport.kind.rawValue,
+                               tapToDrag: Self.trackpadPref("Dragging"), dragLock: Self.trackpadPref("DragLock"))
         transport.send(Framing.encode(.sessionInfo, (try? JSONEncoder().encode(info)) ?? Data()))
         do { try await enc.start(); return true }
         catch { refuse("Capture failed: \(error.localizedDescription)"); return false }

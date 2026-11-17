@@ -279,6 +279,7 @@ struct InputHost: UIViewRepresentable {
         let kb = $softKeyboard
         v.onSoftKeyboardChange = { shown in if kb.wrappedValue != shown { kb.wrappedValue = shown } }
         v.videoSize = { [weak session] in session?.videoSize ?? .zero }
+        v.dragStyle = { [weak session] in session?.dragStyle ?? (false, false) }
         let s = store
         v.settings = { (s.scrollScale, s.momentum, s.spacesSwipe, s.optionTabSwitcher, s.controlsTrigger) }
         return v

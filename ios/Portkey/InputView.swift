@@ -235,7 +235,19 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     private var lastHover: (p: CGPoint, t: CFTimeInterval)?
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
         guard g.state == .began || g.state == .changed else { return }
-        let p = g.location(in: self); lastHover = (p, CACurrentMediaTime()); move(p)
+        let p = g.location(in: self); lastHover = (p, CACurrentMediaTime())
+        if !touchMode, pressed.isEmpty {
+            // Acer touchpad: the pointer moving with no touch down. After a tap, that's just moving (let go of the
+            // pending click); during a paused tap-drag it continues the drag, so keep the no-lock grace alive
+            if tapDrag == .pending, let a = lastPressPoint, hypot(p.x - a.x, p.y - a.y) > 4 { tapDragCancel() }
+            if tapDrag == .lifted, !dragStyle().lock {
+                tapDragAfter(0.8) { [weak self] in
+                    guard let self, self.tapDrag == .lifted else { return }
+                    self.tapDrag = .idle; self.buttonAtCursor(0, false)
+                }
+            }
+        }
+        move(p)
         if !pointerReported { pointerReported = true; onPointerSeen?() }
     }
     private func isTouchpadClick(_ t: UITouch) -> Bool {
@@ -245,6 +257,9 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     }
 
     private var pressed: [ObjectIdentifier: (button: UInt8, start: CGPoint)] = [:]
+    private var pressTimes: [ObjectIdentifier: CFTimeInterval] = [:]
+    private var pressMoved = Set<ObjectIdentifier>()
+    private var lastPressPoint: CGPoint?
     private var holdTimer: Timer?
     /// In touch mode, Acer touchpad clicks also arrive as direct touches (at the hover point, radius ≈ 44.5, plus a
     /// stray radius ≈ 13 tap) — keep those out of the finger gestures so a click isn't read as a two-finger tap.
@@ -276,6 +291,8 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             else if isTouchpadClick(t) { b = 0; p = lastHover!.p }
             else { panTouch = (ObjectIdentifier(t), t.location(in: self)); continue }   // finger on the glass: pans when zoomed
             pressed[ObjectIdentifier(t)] = (b, p)
+            pressTimes[ObjectIdentifier(t)] = CACurrentMediaTime(); lastPressPoint = p
+            if b == 0, tapDragTouchBegan() { continue }                // second tap of a tap-drag: button already down
             button(b, true, p)
             if b == 0, settings().trigger == .longPress { armHold(t, at: p) }
         }
@@ -291,7 +308,9 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         }
         for t in touches where pressed[ObjectIdentifier(t)] != nil {
             let p = t.location(in: self)
-            if let s = pressed[ObjectIdentifier(t)], hypot(p.x - s.start.x, p.y - s.start.y) > 8 { holdTimer?.invalidate() }
+            if let s = pressed[ObjectIdentifier(t)], hypot(p.x - s.start.x, p.y - s.start.y) > 8 {
+                holdTimer?.invalidate(); pressMoved.insert(ObjectIdentifier(t)); if s.button == 0 { tapDragMoved() }
+            }
             move(p)
         }
     }
@@ -300,7 +319,19 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         defer { for t in touches { pointerTouches.remove(ObjectIdentifier(t)) } }
         if let pt = panTouch, touches.contains(where: { ObjectIdentifier($0) == pt.id }) { panTouch = nil }
         holdTimer?.invalidate()
-        for t in touches { if let s = pressed.removeValue(forKey: ObjectIdentifier(t)) { button(s.button, false, t.location(in: self)) } }
+        for t in touches {
+            let id = ObjectIdentifier(t)
+            guard let s = pressed.removeValue(forKey: id) else { continue }
+            let quick = CACurrentMediaTime() - (pressTimes.removeValue(forKey: id) ?? 0) < 0.3
+            let moved = pressMoved.remove(id) != nil
+            if s.button == 0 {
+                move(t.location(in: self))
+                if quick && !moved, tapDragTap(alreadyDown: true) { continue }      // tap: maybe a tap-drag follows
+                if moved || !quick, tapDragLifted() { continue }                   // tap-drag: button stays held
+                if tapDrag != .idle { tapDragCancel(); continue }
+            }
+            button(s.button, false, t.location(in: self))
+        }
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { touchesEnded(touches, with: event) }
 
@@ -313,6 +344,71 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             self.button(s.button, false, s.start)
             self.onToggleControls?()
         }
+    }
+
+    // MARK: tap to drag — mirrors the Mac's Trackpad › Dragging style (sent by the Mac at session start)
+    var dragStyle: () -> (tapToDrag: Bool, lock: Bool) = { (false, false) }
+    private enum TapDrag: Equatable {
+        case idle
+        case pending                 // a tap pressed the button; waiting a moment to see if a drag follows
+        case armed(resume: Bool)     // a touch came down while pending (resume = while a drag was paused)
+        case dragging                // tap-drag in progress, button held
+        case lifted                  // finger up mid-drag, button still held (drag lock, or the short grace without it)
+    }
+    private var tapDrag = TapDrag.idle
+    private var tapDragTimer: Timer?
+    private func tapDragAfter(_ s: TimeInterval, _ f: @escaping () -> Void) {
+        tapDragTimer?.invalidate()
+        tapDragTimer = Timer.scheduledTimer(withTimeInterval: s, repeats: false) { _ in f() }
+    }
+    /// A still tap ended. Returns true when tap-to-drag took it (the caller must not click).
+    private func tapDragTap(alreadyDown: Bool) -> Bool {
+        switch tapDrag {
+        case .armed(resume: false):                       // tap, tap = double click
+            tapDragTimer?.invalidate(); tapDrag = .idle
+            buttonAtCursor(0, false); buttonAtCursor(0, true); buttonAtCursor(0, false)
+            return true
+        case .armed(resume: true), .lifted, .dragging:    // a tap ends a held drag
+            tapDragTimer?.invalidate(); tapDrag = .idle
+            buttonAtCursor(0, false)
+            return true
+        case .pending:
+            return true
+        case .idle:
+            guard dragStyle().tapToDrag else { return false }
+            if !alreadyDown { buttonAtCursor(0, true) }
+            tapDrag = .pending
+            tapDragAfter(0.28) { [weak self] in
+                guard let self, self.tapDrag == .pending else { return }
+                self.tapDrag = .idle; self.buttonAtCursor(0, false)
+            }
+            return true
+        }
+    }
+    /// One finger came down. Returns true when it continues a tap-drag (the button is already down on the Mac).
+    private func tapDragTouchBegan() -> Bool {
+        switch tapDrag {
+        case .pending: tapDragTimer?.invalidate(); tapDrag = .armed(resume: false); return true
+        case .lifted: tapDragTimer?.invalidate(); tapDrag = .armed(resume: true); return true
+        default: return false
+        }
+    }
+    private func tapDragMoved() { if case .armed = tapDrag { tapDrag = .dragging } }
+    /// The finger lifted after moving. Returns true when the button stays held (drag lock, or a short grace without it).
+    private func tapDragLifted() -> Bool {
+        guard tapDrag == .dragging else { return false }
+        tapDrag = .lifted
+        if !dragStyle().lock {
+            tapDragAfter(0.8) { [weak self] in
+                guard let self, self.tapDrag == .lifted else { return }
+                self.tapDrag = .idle; self.buttonAtCursor(0, false)
+            }
+        }
+        return true
+    }
+    private func tapDragCancel() {
+        tapDragTimer?.invalidate()
+        if tapDrag != .idle { tapDrag = .idle; buttonAtCursor(0, false) }
     }
 
     // MARK: touch mode (screen as a trackpad)
@@ -334,6 +430,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         onNote?(label)
     }
     private func resetFingers() {
+        tapDragCancel()
         if touchDragging { buttonAtCursor(0, false) }
         if touchScrolling { scroll(0, 0, .ended) }
         fingers = [:]; maxFingers = 0; gestureMoved = false; touchDragging = false; touchScrolling = false; dragTimer?.invalidate()
@@ -343,13 +440,18 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         guard !ts.isEmpty else { return }
         for t in ts { fingers[ObjectIdentifier(t)] = t.location(in: self) }
         maxFingers = max(maxFingers, fingers.count)
-        if fingers.count == 1 && maxFingers == 1 {
+        if fingers.count == 1 && maxFingers == 1, tapDragTouchBegan() {
+            dragTimer?.invalidate()                                              // second touch of a tap-drag
+        } else if fingers.count == 1 && maxFingers == 1 {
             dragTimer?.invalidate()
             dragTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
                 guard let self, !self.gestureMoved, self.fingers.count == 1 else { return }
                 self.touchDragging = true; self.buttonAtCursor(0, true)          // touch, pause, then drag
             }
-        } else { dragTimer?.invalidate() }
+        } else {
+            dragTimer?.invalidate()
+            if case .armed = tapDrag { tapDragCancel() }                         // a second finger: not a tap-drag
+        }
     }
     private func fingersMoved(_ ts: Set<UITouch>) {
         var d = CGPoint.zero, n: CGFloat = 0
@@ -373,6 +475,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         if fingers.count >= 2 {
             if !touchScrolling { touchScrolling = true; scroll(d.x, d.y, .began) } else { scroll(d.x, d.y, .changed) }
         } else {
+            tapDragMoved()
             moveBy(d)
         }
     }
@@ -383,10 +486,15 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         if touchDragging { buttonAtCursor(0, false) }
         else if touchScrolling { scroll(0, 0, .ended) }
         else if !gestureMoved && !pinchEngaged {
-            if maxFingers <= 2 {
-                let b: UInt8 = maxFingers == 2 ? 1 : 0              // tap = click, two-finger tap = right click
-                buttonAtCursor(b, true); buttonAtCursor(b, false)
+            if maxFingers == 1 {
+                if !tapDragTap(alreadyDown: false) { buttonAtCursor(0, true); buttonAtCursor(0, false) }   // tap = click
+            } else if maxFingers == 2 {
+                tapDragCancel(); buttonAtCursor(1, true); buttonAtCursor(1, false)                         // two-finger tap = right click
             }
+        } else if maxFingers == 1 {
+            _ = tapDragLifted()
+        } else {
+            tapDragCancel()
         }
         maxFingers = 0; gestureMoved = false; touchDragging = false; touchScrolling = false
         threeDelta = .zero; threeFired = false

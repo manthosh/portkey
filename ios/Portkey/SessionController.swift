@@ -13,6 +13,8 @@ final class SessionController: ObservableObject {
     @Published private(set) var phase: Phase = .connecting
     @Published private(set) var stats = ""
     @Published private(set) var videoSize = CGSize.zero
+    /// the Mac's tap-to-drag style, so double-tap-drag on the phone behaves like the Mac's own trackpad
+    private(set) var dragStyle = (tapToDrag: false, lock: false)
 
     let layer = AVSampleBufferDisplayLayer()
     private(set) var mac: SavedMac
@@ -97,7 +99,10 @@ final class SessionController: ObservableObject {
         case .videoConfig: makeFormat(p)
         case .sessionInfo:
             if let s = try? JSONDecoder().decode(SessionInfo.self, from: p) {
-                Task { @MainActor in self.videoSize = CGSize(width: s.pixelsWide, height: s.pixelsHigh); self.phase = .live }
+                Task { @MainActor in
+                    self.dragStyle = (s.tapToDrag ?? false, s.dragLock ?? false)
+                    self.videoSize = CGSize(width: s.pixelsWide, height: s.pixelsHigh); self.phase = .live
+                }
             }
         case .paired:
             if let r = try? JSONDecoder().decode(PairResult.self, from: p) {
