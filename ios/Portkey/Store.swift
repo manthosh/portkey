@@ -25,6 +25,7 @@ final class Store: ObservableObject {
     @Published var optionTabSwitcher: Bool { didSet { d.set(optionTabSwitcher, forKey: "optionTabSwitcher") } }
     @Published var momentum: Bool { didSet { d.set(momentum, forKey: "momentum") } }
     @Published var showStats: Bool { didSet { d.set(showStats, forKey: "showStats") } }
+    @Published var touchControls: Bool { didSet { d.set(touchControls, forKey: "touchControls") } }
 
     enum Smoothness: String, CaseIterable, Identifiable {
         case lowest, balanced, smooth
@@ -50,6 +51,7 @@ final class Store: ObservableObject {
         optionTabSwitcher = d.object(forKey: "optionTabSwitcher") as? Bool ?? true
         momentum = d.object(forKey: "momentum") as? Bool ?? true
         showStats = d.object(forKey: "showStats") as? Bool ?? false
+        touchControls = d.object(forKey: "touchControls") as? Bool ?? false
         if let data = d.data(forKey: "macs"), let list = try? JSONDecoder().decode([SavedMac].self, from: data) { macs = list }
     }
 

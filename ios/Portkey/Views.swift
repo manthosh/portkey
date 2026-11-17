@@ -50,7 +50,7 @@ struct MacsList: View {
         List {
             Section {
                 ForEach(store.macs) { mac in
-                    Button { onConnect(mac, false) } label: {
+                    Button { onConnect(mac, store.touchControls) } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "laptopcomputer").font(.title3).foregroundStyle(.white)
                                 .frame(width: 40, height: 40).background(.indigo, in: RoundedRectangle(cornerRadius: 10))
@@ -64,15 +64,17 @@ struct MacsList: View {
                         }
                     }
                     .swipeActions { Button("Remove", role: .destructive) { store.remove(mac) } }
-                    .contextMenu {
-                        Button { onConnect(mac, false) } label: { Label("Connect", systemImage: "keyboard") }
-                        Button { onConnect(mac, true) } label: { Label("Connect with touch controls", systemImage: "hand.tap") }
-                        Button(role: .destructive) { store.remove(mac) } label: { Label("Remove", systemImage: "trash") }
-                    }
                 }
             } footer: {
                 Text(store.macs.isEmpty ? "Add your Mac with the + button. Portkey Host must be running on it, and Tailscale on both."
-                                        : "Tap to connect. Press and hold for on-screen touch controls, if you don't have a keyboard with you.")
+                                        : "Tap to connect. Swipe left to remove.")
+            }
+            Section {
+                Toggle(isOn: $store.touchControls) {
+                    Label("Touch controls", systemImage: "hand.tap")
+                }
+            } footer: {
+                Text("For when the keyboard isn't with you: the screen works as a trackpad, with an on-screen keyboard from the controls bar.")
             }
         }
         .navigationTitle("Macs")
