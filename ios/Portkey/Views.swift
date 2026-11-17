@@ -132,13 +132,14 @@ struct SessionView: View {
     @AppStorage("pointerSeen") private var pointerSeen = false
     @State private var touchMode = false
     @State private var softKeyboard = false
+    @State private var split = false
     @State private var hintExpired = false
     @State private var note = ""
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            InputHost(session: session, touchMode: touchMode, softKeyboard: $softKeyboard,
+            InputHost(session: session, touchMode: touchMode, softKeyboard: $softKeyboard, split: $split,
                       toggleControls: { withAnimation(.snappy) { showControls.toggle() } },
                       note: { n in note = n; DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { if note == n { note = "" } } })
                 .ignoresSafeArea()
@@ -187,6 +188,12 @@ struct SessionView: View {
                         .background(.ultraThinMaterial, in: Capsule()).allowsHitTesting(false)
                 }
                 Spacer()
+                if split && !showControls && !softKeyboard {
+                    Button { softKeyboard = true } label: {
+                        Label("Keyboard", systemImage: "keyboard").font(.callout).padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }.buttonStyle(.plain).foregroundStyle(.white).focusable(false)
+                }
                 if showControls { controlsBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
             }
             .padding(.top, 6).padding(.bottom, 12)
@@ -244,6 +251,7 @@ struct InputHost: UIViewRepresentable {
     let session: SessionController
     var touchMode: Bool
     @Binding var softKeyboard: Bool
+    @Binding var split: Bool
     let toggleControls: () -> Void
     let note: (String) -> Void
     func makeUIView(context: Context) -> InputView {
@@ -252,6 +260,8 @@ struct InputHost: UIViewRepresentable {
         v.onToggleControls = toggleControls
         v.onNote = note
         v.onPointerSeen = { UserDefaults.standard.set(true, forKey: "pointerSeen") }
+        let sp = $split
+        v.onSplitChange = { on in DispatchQueue.main.async { if sp.wrappedValue != on { withAnimation(.snappy) { sp.wrappedValue = on } } } }
         let kb = $softKeyboard
         v.onSoftKeyboardChange = { shown in if kb.wrappedValue != shown { kb.wrappedValue = shown } }
         v.videoSize = { [weak session] in session?.videoSize ?? .zero }

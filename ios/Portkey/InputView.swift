@@ -17,7 +17,25 @@ final class InputView: UIView, UIPointerInteractionDelegate {
 
     /// Touch mode: the screen is a trackpad (drag = move, tap = click, two-finger tap = right click,
     /// two-finger drag = scroll, touch-pause-drag = drag). For when the Acer keyboard isn't around.
-    var touchMode = false { didSet { resetFingers() } }
+    var touchMode = false { didSet { resetFingers(); setNeedsLayout(); reportSplit() } }
+
+    /// Half-fold laptop layout (iOS 27.1 hinge API): in portrait with touch controls on and the hinge partially open,
+    /// the Mac goes in the top half and the bottom half is a touchpad surface.
+    var onSplitChange: ((Bool) -> Void)?
+    private(set) var hingeStatus = "unknown"
+    private var halfFolded = false { didSet { if halfFolded != oldValue { setNeedsLayout(); reportSplit() } } }
+    var isSplit: Bool { touchMode && halfFolded && bounds.height > bounds.width }
+    private var lastReportedSplit = false
+    private func reportSplit() { let s = isSplit; if s != lastReportedSplit { lastReportedSplit = s; onSplitChange?(s) } }
+    private let padView: UIView = {
+        let v = UIView(); v.isUserInteractionEnabled = false; v.isHidden = true
+        v.backgroundColor = UIColor(white: 1, alpha: 0.06); v.layer.cornerRadius = 22; v.layer.cornerCurve = .continuous
+        v.layer.borderColor = UIColor(white: 1, alpha: 0.12).cgColor; v.layer.borderWidth = 1
+        let l = UILabel(); l.text = "Touchpad"; l.textColor = UIColor(white: 1, alpha: 0.35); l.font = .preferredFont(forTextStyle: .footnote)
+        l.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(l)
+        NSLayoutConstraint.activate([l.centerXAnchor.constraint(equalTo: v.centerXAnchor), l.topAnchor.constraint(equalTo: v.topAnchor, constant: 12)])
+        return v
+    }()
     private let softKeyboard = SoftKeyboardView()
     var softKeyboardVisible: Bool { softKeyboard.isFirstResponder }
     var onSoftKeyboardChange: ((Bool) -> Void)?
@@ -42,6 +60,19 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         scroll.allowedScrollTypesMask = .all
         scroll.allowedTouchTypes = []
         addGestureRecognizer(scroll)
+        addSubview(padView)
+        if #available(iOS 27.1, *) {
+            addInteraction(UIHingeInteraction { [weak self] _, update in
+                guard let self, let h = update.hinge else { return }
+                switch h.status {
+                case .partiallyOpen: self.hingeStatus = String(format: "half-open %.0f°", h.angle)
+                case .fullyOpen: self.hingeStatus = "open"
+                case .closed: self.hingeStatus = "closed"
+                default: self.hingeStatus = "unknown"
+                }
+                self.halfFolded = h.status == .partiallyOpen
+            })
+        }
         softKeyboard.frame = CGRect(x: 0, y: 0, width: 1, height: 1); softKeyboard.alpha = 0.01
         addSubview(softKeyboard)
         softKeyboard.onKey = { [weak self] hid, flags in
@@ -53,7 +84,27 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         softKeyboard.onDone = { [weak self] in self?.showSoftKeyboard(false) }
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func layoutSubviews() { super.layoutSubviews(); videoLayer.frame = bounds }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if isSplit {
+            let hinge = bounds.midY
+            videoLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hinge - 4)
+            let bottomInset = max(safeAreaInsets.bottom, 12)
+            padView.frame = CGRect(x: 14, y: hinge + 14, width: bounds.width - 28, height: bounds.maxY - hinge - 14 - bottomInset - 56)
+            padView.isHidden = false
+        } else {
+            videoLayer.frame = bounds
+            padView.isHidden = true
+        }
+        CATransaction.commit()
+        reportSplit()
+    }
+    /// Where the Mac's picture actually is, in view coordinates (aspect-fit inside the video layer's frame).
+    private var videoRect: CGRect {
+        let vs = videoSize(), f = videoLayer.frame
+        return vs.width > 0 ? AVMakeRect(aspectRatio: vs, insideRect: f) : f
+    }
     override var canBecomeFirstResponder: Bool { true }
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -65,15 +116,13 @@ final class InputView: UIView, UIPointerInteractionDelegate {
 
     // MARK: geometry
     private func norm(_ p: CGPoint) -> (Float, Float) {
-        let vs = videoSize()
-        let r = vs.width > 0 ? AVMakeRect(aspectRatio: vs, insideRect: bounds) : bounds
+        let r = videoRect
         return (Float(min(max((p.x - r.minX) / r.width, 0), 1)), Float(min(max((p.y - r.minY) / r.height, 0), 1)))
     }
     private var cursor = CGPoint(x: 0.5, y: 0.5)                    // normalized, last position sent
     private func move(_ p: CGPoint) { let (x, y) = norm(p); cursor = CGPoint(x: CGFloat(x), y: CGFloat(y)); onInput?(.move(x: x, y: y)) }
     private func moveBy(_ d: CGPoint) {
-        let vs = videoSize()
-        let r = vs.width > 0 ? AVMakeRect(aspectRatio: vs, insideRect: bounds) : bounds
+        let r = videoRect
         let speed: CGFloat = 1.6
         cursor.x = min(max(cursor.x + d.x * speed / r.width, 0), 1); cursor.y = min(max(cursor.y + d.y * speed / r.height, 0), 1)
         onInput?(.move(x: Float(cursor.x), y: Float(cursor.y)))
