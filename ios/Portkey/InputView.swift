@@ -236,7 +236,12 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
         guard g.state == .began || g.state == .changed else { return }
         let p = g.location(in: self); lastHover = (p, CACurrentMediaTime())
-        if !touchMode, pressed.isEmpty {
+        // Acer touchpad: while a click/tap-drag touch is held the synthetic touch can stay put and only the pointer
+        // moves, so movement is judged from the hover too
+        for (id, s) in pressed where !pressMoved.contains(id) && hypot(p.x - s.start.x, p.y - s.start.y) > 8 {
+            pressMoved.insert(id); holdTimer?.invalidate(); if s.button == 0 { tapDragMoved() }
+        }
+        if pressed.isEmpty {
             // Acer touchpad: the pointer moving with no touch down. After a tap, that's just moving (let go of the
             // pending click); during a paused tap-drag it continues the drag, so keep the no-lock grace alive
             if tapDrag == .pending, let a = lastPressPoint, hypot(p.x - a.x, p.y - a.y) > 4 { tapDragCancel() }
@@ -327,6 +332,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             if s.button == 0 {
                 move(t.location(in: self))
                 if quick && !moved, tapDragTap(alreadyDown: true) { continue }      // tap: maybe a tap-drag follows
+                if case .armed = tapDrag, !quick { tapDragMoved() }                // held long enough to be a drag
                 if moved || !quick, tapDragLifted() { continue }                   // tap-drag: button stays held
                 if tapDrag != .idle { tapDragCancel(); continue }
             }
