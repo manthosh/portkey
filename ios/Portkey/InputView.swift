@@ -151,7 +151,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             viewCenter.y = min(max(st.anchor.y + (a.height / 2 - local.y) / h, 0), 1)
             layoutVideo()
         default:
-            if zoom < 1.08 { zoom = 1; viewCenter = CGPoint(x: 0.5, y: 0.5); layoutVideo() }
+            if zoom < 1.08 { zoom = 1; viewCenter = CGPoint(x: 0.5, y: 0.5); layoutVideo(); if panMode { setPanMode(false) } }
             pinchStart = nil
             DispatchQueue.main.async { self.pinchEngaged = false }
         }
@@ -417,6 +417,24 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         if tapDrag != .idle { tapDrag = .idle; buttonAtCursor(0, false) }
     }
 
+    // MARK: pan mode — while zoomed in touch mode, two-finger drags move the view instead of scrolling the Mac
+    private var panMode = false
+    private lazy var panChip: UILabel = {
+        let l = UILabel(); l.text = "  Pan · 3-finger tap to scroll again  "; l.font = .preferredFont(forTextStyle: .caption1)
+        l.textColor = .white; l.backgroundColor = UIColor(white: 0, alpha: 0.55); l.layer.cornerRadius = 10; l.clipsToBounds = true
+        l.isHidden = true; l.isUserInteractionEnabled = false
+        return l
+    }()
+    private func setPanMode(_ on: Bool) {
+        if on && zoom <= 1.01 { onNote?("Pinch to zoom in first, then 3-finger tap to pan"); return }
+        panMode = on
+        if panChip.superview == nil { addSubview(panChip) }
+        panChip.sizeToFit(); panChip.frame.size.height = 24
+        panChip.frame.origin = CGPoint(x: (bounds.width - panChip.frame.width) / 2, y: max(safeAreaInsets.top, 8) + 4)
+        panChip.isHidden = !on
+        if on { onNote?("Pan mode: two fingers move the view") }
+    }
+
     // MARK: touch mode (screen as a trackpad)
     private var fingers: [ObjectIdentifier: CGPoint] = [:]
     private var maxFingers = 0
@@ -471,14 +489,20 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         if maxFingers >= 3 {
             // three fingers: never move the cursor or scroll; fire once when the swipe is long enough
             if touchScrolling { scroll(0, 0, .ended); touchScrolling = false }
-            gestureMoved = true; dragTimer?.invalidate()
+            dragTimer?.invalidate()
             threeDelta.x += d.x; threeDelta.y += d.y
+            if hypot(threeDelta.x, threeDelta.y) > 12 { gestureMoved = true }
             if !threeFired, hypot(threeDelta.x, threeDelta.y) > 70 { threeFired = true; threeFingerSwipe(threeDelta) }
             return
         }
         if !gestureMoved, hypot(d.x, d.y) > 2 { gestureMoved = true; dragTimer?.invalidate() }
         guard gestureMoved else { return }
-        if fingers.count >= 2 {
+        if fingers.count >= 2, panMode, zoom > 1.01 {
+            let f = videoLayer.frame
+            viewCenter.x = min(max(viewCenter.x - d.x / f.width, 0), 1)
+            viewCenter.y = min(max(viewCenter.y - d.y / f.height, 0), 1)
+            layoutVideo()
+        } else if fingers.count >= 2 {
             if !touchScrolling { touchScrolling = true; scroll(d.x, d.y, .began) } else { scroll(d.x, d.y, .changed) }
         } else {
             tapDragMoved()
@@ -496,6 +520,8 @@ final class InputView: UIView, UIPointerInteractionDelegate {
                 if !tapDragTap(alreadyDown: false) { buttonAtCursor(0, true); buttonAtCursor(0, false) }   // tap = click
             } else if maxFingers == 2 {
                 tapDragCancel(); buttonAtCursor(1, true); buttonAtCursor(1, false)                         // two-finger tap = right click
+            } else if maxFingers == 3, !threeFired {
+                setPanMode(!panMode)                                                                       // three-finger tap = pan mode
             }
         } else if maxFingers == 1 {
             _ = tapDragLifted()

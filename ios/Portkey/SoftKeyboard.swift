@@ -22,13 +22,27 @@ final class SoftKeyboardView: UIView, UIKeyInput {
     var smartDashesType: UITextSmartDashesType = .no
     var keyboardType: UIKeyboardType = .asciiCapable
 
+    // iOS's "." shortcut (double space after a word) only happens in real text fields; do it here
+    private var lastChar: Character?
+    private var lastSpaceAt: CFTimeInterval = 0
+    private var charBeforeSpace: Character?
     func insertText(_ text: String) {
+        if text == " " {
+            let now = CACurrentMediaTime()
+            if lastChar == " ", now - lastSpaceAt < 0.5, let b = charBeforeSpace, b.isLetter || b.isNumber {
+                press(42, extra: 0); press(55, extra: 0); press(44, extra: 0)      // ⌫ . space
+                lastChar = " "; charBeforeSpace = "."; lastSpaceAt = 0
+                return
+            }
+            charBeforeSpace = lastChar; lastSpaceAt = now
+        }
+        if let c = text.last { lastChar = c }
         for ch in text {
             guard let (hid, shift) = Self.charToHID[ch] else { continue }
             press(hid, extra: shift ? 0x20000 : 0)
         }
     }
-    func deleteBackward() { press(42, extra: 0) }
+    func deleteBackward() { lastChar = nil; press(42, extra: 0) }
 
     private func press(_ hid: Int, extra: UInt32) {
         onKey?(hid, extra | sticky)
