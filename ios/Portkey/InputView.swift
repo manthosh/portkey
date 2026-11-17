@@ -226,7 +226,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         onInput?(.move(x: Float(cursor.x), y: Float(cursor.y)))
         follow()
     }
-    private func buttonAtCursor(_ b: UInt8, _ down: Bool) { if down { print("[pk] click b=\(b) via touch-mode fingers max=\(maxFingers)") }; onInput?(.button(button: b, down: down, x: Float(cursor.x), y: Float(cursor.y))) }
+    private func buttonAtCursor(_ b: UInt8, _ down: Bool) { onInput?(.button(button: b, down: down, x: Float(cursor.x), y: Float(cursor.y))) }
     private func button(_ b: UInt8, _ down: Bool, _ p: CGPoint) { let (x, y) = norm(p); onInput?(.button(button: b, down: down, x: x, y: y)) }
 
     // MARK: pointer
@@ -253,10 +253,6 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         return t.majorRadius < 16
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for t in touches {
-            let p = t.location(in: self), h = lastHover.map { String(format: "hover(%.0f,%.0f) %.2fs ago", $0.p.x, $0.p.y, CACurrentMediaTime() - $0.t) } ?? "no hover"
-            print(String(format: "[pk] began type=%d r=%.1f at(%.0f,%.0f) mask=%d all=%d touchMode=%d %@", t.type.rawValue, t.majorRadius, p.x, p.y, event?.buttonMask.rawValue ?? -1, event?.allTouches?.count ?? -1, touchMode ? 1 : 0, h))
-        }
         if touchMode {
             for t in touches where t.type == .direct && (isTouchpadClick(t) || isStrayTouchpadTap(t)) { pointerTouches.insert(ObjectIdentifier(t)) }
             fingersBegan(touches.filter(isFinger))
@@ -271,7 +267,6 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             else if isTouchpadClick(t) { b = 0; p = lastHover!.p }
             else { panTouch = (ObjectIdentifier(t), t.location(in: self)); continue }   // finger on the glass: pans when zoomed
             pressed[ObjectIdentifier(t)] = (b, p)
-            print("[pk] click b=\(b) via pointer path type=\(t.type.rawValue)")
             button(b, true, p)
             if b == 0, settings().trigger == .longPress { armHold(t, at: p) }
         }

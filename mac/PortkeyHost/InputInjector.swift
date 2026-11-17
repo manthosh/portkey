@@ -16,7 +16,14 @@ final class InputInjector {
     private var heldModifiers = Set<UInt16>()
     private static let modifierFlag: [UInt16: UInt64] = [55: 0x100000, 54: 0x100000, 56: 0x20000, 60: 0x20000,
                                                          58: 0x80000, 61: 0x80000, 59: 0x40000, 62: 0x40000, 63: 0x800000]
-    private var mouseFlags: CGEventFlags { CGEventFlags(rawValue: heldModifiers.reduce(0) { $0 | (Self.modifierFlag[$1] ?? 0) }) }
+    /// Replaces only the modifier bits (device-independent 0xFF0000 and the per-side device bits), keeping the rest
+    /// of what the event source set (e.g. non-coalesced) so clicks still look like a real mouse's.
+    private func applyModifiers(_ e: CGEvent?) {
+        guard let e else { return }
+        let modifierBits: UInt64 = 0xFF0000 | 0x7F | 0x2000
+        let held = heldModifiers.reduce(UInt64(0)) { $0 | (Self.modifierFlag[$1] ?? 0) }
+        e.flags = CGEventFlags(rawValue: (e.flags.rawValue & ~modifierBits) | held)
+    }
     var displayID: CGDirectDisplayID = 0
     var invertScroll = false
 
@@ -46,7 +53,7 @@ final class InputInjector {
     private func move(_ x: Float, _ y: Float) {
         let type: CGEventType = down[0] ? .leftMouseDragged : down[1] ? .rightMouseDragged : .mouseMoved
         guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point(x, y), mouseButton: down[1] && !down[0] ? .right : .left) else { return }
-        e.flags = mouseFlags
+        applyModifiers(e)
         e.post(tap: .cghidEventTap)
     }
     private func button(_ b: Int, _ isDown: Bool, _ x: Float, _ y: Float) {
@@ -60,7 +67,7 @@ final class InputInjector {
         let type: CGEventType = b == 0 ? (isDown ? .leftMouseDown : .leftMouseUp) : (isDown ? .rightMouseDown : .rightMouseUp)
         let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: b == 0 ? .left : .right)
         e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
-        e?.flags = mouseFlags
+        applyModifiers(e)
         e?.post(tap: .cghidEventTap)
     }
     private func scroll(_ dx: Float, _ dy: Float, _ phase: ScrollPhase) {
@@ -69,7 +76,7 @@ final class InputInjector {
         carry = CGPoint(x: sx - ix, y: sy - iy)
         guard let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: Int32(iy), wheel2: Int32(ix), wheel3: 0) else { return }
         e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-        e.flags = mouseFlags
+        applyModifiers(e)
         e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(sy))
         e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(sx))
         e.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(iy))
