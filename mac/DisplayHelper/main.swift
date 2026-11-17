@@ -1,9 +1,10 @@
 // PortkeyDisplayHelper — owns the phone-sized virtual display for one session.
 //
-// Launched by Portkey Host:  PortkeyDisplayHelper <pointsWide> <pointsHigh> <mirror|extend>
+// Launched by Portkey Host:  PortkeyDisplayHelper <pointsWide> <pointsHigh> <mirror|extend> [altW altH]…
 // stdout: one JSON object per line   {"event":"ready","displayID":N,"pointsWide":…,"pointsHigh":…,"pixelsWide":…,"pixelsHigh":…}
 //                                     {"event":"error","message":"…"}  {"event":"log","message":"…"}  {"event":"ended","reason":"…"}
-// stdin:  "quit" — or EOF (the app went away) — restores the layout and exits.
+// stdin:  "mode W H" switches to one of the registered sizes (→ {"event":"resized",…});
+//         "quit" — or EOF (the app went away) — restores the layout and exits.
 //
 // The display lives exactly as long as this process (macOS removes it when the process exits). Rules from the spikes:
 //  * never create or reconfigure while the session is locked (fails with 1014, and a takeover can't be undone until unlock)
@@ -24,6 +25,10 @@ guard args.count >= 3, let W = Int(args[1]), let H = Int(args[2]), W >= 320, H >
     emit(["event": "error", "message": "usage: PortkeyDisplayHelper <pointsWide> <pointsHigh> [mirror|extend]"]); exit(64)
 }
 let mirrorMode = (args.count > 3 ? args[3] : "mirror") == "mirror"
+// extra sizes must be in the mode list from the start: applySettings with a new list is ignored once a mode is selected
+var sizes: [(Int, Int)] = [(W, H)]
+var ai = 4
+while ai + 1 < args.count, let w = Int(args[ai]), let h = Int(args[ai + 1]) { sizes.append((w, h)); ai += 2 }
 
 func isLocked() -> Bool { ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false }
 if isLocked() { emit(["event": "error", "message": "locked"]); exit(5) }
@@ -99,11 +104,19 @@ let signalSources = [SIGTERM, SIGINT].map { sig -> DispatchSourceSignal in
     s.setEventHandler { end("signal \(sig)", code: 0) }
     s.resume(); return s
 }
+var stdinBuffer = ""
 FileHandle.standardInput.readabilityHandler = { h in
     let d = h.availableData
-    if d.isEmpty || String(data: d, encoding: .utf8)?.contains("quit") == true {
-        h.readabilityHandler = nil
-        DispatchQueue.main.async { end(d.isEmpty ? "app went away" : "quit", code: 0) }
+    if d.isEmpty { h.readabilityHandler = nil; DispatchQueue.main.async { end("app went away", code: 0) }; return }
+    stdinBuffer += String(decoding: d, as: UTF8.self)
+    while let nl = stdinBuffer.firstIndex(of: "\n") {
+        let line = String(stdinBuffer[..<nl]).trimmingCharacters(in: .whitespaces)
+        stdinBuffer.removeSubrange(...nl)
+        let parts = line.split(separator: " ")
+        if line == "quit" { h.readabilityHandler = nil; DispatchQueue.main.async { end("quit", code: 0) }; return }
+        if parts.count == 3, parts[0] == "mode", let w = Int(parts[1]), let ht = Int(parts[2]) {
+            DispatchQueue.main.async { switchMode(w, ht) }
+        }
     }
 }
 
@@ -120,7 +133,7 @@ vd = display
 vid = display.displayID
 let settings = CGVirtualDisplaySettings()
 settings.hiDPI = 1
-settings.modes = [CGVirtualDisplayMode(width: UInt32(W), height: UInt32(H), refreshRate: 60)]
+settings.modes = sizes.map { CGVirtualDisplayMode(width: UInt32($0.0), height: UInt32($0.1), refreshRate: 60) }
 display.apply(settings)
 pump(1.2)
 if CGDisplayIsOnline(vid) == 0 { end("display never came online", code: 3) }
@@ -153,6 +166,27 @@ if mirrorMode {
     mirrored = true
     if layoutBroken() { end("mirror layout did not stick", code: 11) }
     armed = true
+}
+
+func find2x(_ w: Int, _ h: Int) -> CGDisplayMode? {
+    ((CGDisplayCopyAllDisplayModes(vid, opts) as? [CGDisplayMode]) ?? []).first { $0.width == w && $0.height == h && $0.pixelWidth == 2 * w }
+}
+/// Switch to another registered size (fold ↔ half-fold). Mirroring follows the virtual display's mode.
+func switchMode(_ w: Int, _ h: Int) {
+    guard !ending else { return }
+    guard !isLocked() else { log("locked; not resizing"); return }
+    guard let m = find2x(w, h) else { log("mode \(w)x\(h) not available"); return }
+    armed = false
+    let ok = configure("mode \(w)x\(h)") { CGConfigureDisplayWithDisplayMode($0, vid, m, nil) }
+    pump(0.5)
+    if mirrored && layoutBroken() {          // re-assert mirroring if the mode change disturbed it
+        _ = configure("re-mirror") { c in for d in others() { CGConfigureDisplayMirrorOfDisplay(c, d, vid) } }
+        pump(0.5)
+    }
+    armed = true
+    let nb = CGDisplayBounds(vid)
+    emit(["event": ok ? "resized" : "log", "message": ok ? "" : "resize failed", "displayID": Int(vid),
+          "pointsWide": Int(nb.width), "pointsHigh": Int(nb.height), "pixelsWide": Int(nb.width) * 2, "pixelsHigh": Int(nb.height) * 2])
 }
 
 let b = CGDisplayBounds(vid)

@@ -52,7 +52,13 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         videoLayer = layer
         super.init(frame: .zero)
         backgroundColor = .black
-        self.layer.addSublayer(layer)
+        clipLayer.masksToBounds = true
+        clipLayer.addSublayer(layer)
+        self.layer.addSublayer(clipLayer)
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pinch.cancelsTouchesInView = false
+        addGestureRecognizer(pinch)
         isMultipleTouchEnabled = true
         addInteraction(UIPointerInteraction(delegate: self))
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
@@ -84,27 +90,91 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         softKeyboard.onDone = { [weak self] in self?.showSoftKeyboard(false) }
     }
     required init?(coder: NSCoder) { fatalError() }
+    // MARK: zoom & pan (pinch on the glass; the view follows the Mac cursor)
+    private let clipLayer = CALayer()
+    private var zoom: CGFloat = 1
+    private var viewCenter = CGPoint(x: 0.5, y: 0.5)       // normalized point of the Mac screen at the middle of the view
+    private var pinchStart: (zoom: CGFloat, anchor: CGPoint)?
+    private var pinchEngaged = false
+
+    private func layoutVideo() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let a = clipLayer.bounds
+        let vs = videoSize()
+        let base = vs.width > 0 ? AVMakeRect(aspectRatio: vs, insideRect: a) : a
+        let w = base.width * zoom, h = base.height * zoom
+        func axis(_ size: CGFloat, _ avail: CGFloat, _ c: CGFloat, _ baseOrigin: CGFloat) -> CGFloat {
+            if size <= avail + 0.5 { return zoom <= 1.001 ? baseOrigin : (avail - size) / 2 }
+            return min(0, max(avail - size, avail / 2 - c * size))
+        }
+        let x = axis(w, a.width, viewCenter.x, base.minX), y = axis(h, a.height, viewCenter.y, base.minY)
+        videoLayer.frame = CGRect(x: x, y: y, width: w, height: h)
+        CATransaction.commit()
+    }
+    /// keeps the cursor inside the middle of the view while zoomed
+    private func follow() {
+        guard zoom > 1.01 else { return }
+        let f = videoLayer.frame, a = clipLayer.bounds
+        let p = CGPoint(x: f.minX + cursor.x * f.width, y: f.minY + cursor.y * f.height)
+        let mx = a.width * 0.15, my = a.height * 0.15
+        var dx: CGFloat = 0, dy: CGFloat = 0
+        if p.x < mx { dx = p.x - mx } else if p.x > a.width - mx { dx = p.x - (a.width - mx) }
+        if p.y < my { dy = p.y - my } else if p.y > a.height - my { dy = p.y - (a.height - my) }
+        guard dx != 0 || dy != 0 else { return }
+        viewCenter.x = min(max(viewCenter.x + dx / f.width, 0), 1); viewCenter.y = min(max(viewCenter.y + dy / f.height, 0), 1)
+        layoutVideo()
+    }
+    @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+        let loc = g.location(in: self)
+        switch g.state {
+        case .began:
+            let r = videoRect
+            pinchStart = (zoom, CGPoint(x: (loc.x - r.minX) / r.width, y: (loc.y - r.minY) / r.height))
+            pinchEngaged = false
+        case .changed:
+            guard let st = pinchStart else { return }
+            if !pinchEngaged {
+                guard abs(log(g.scale)) > 0.08 else { return }        // small changes stay a two-finger scroll
+                pinchEngaged = true
+                if touchScrolling { scroll(0, 0, .ended); touchScrolling = false }
+            }
+            zoom = min(max(st.zoom * g.scale, 1), 4)
+            // keep the point under the fingers where it is
+            let a = clipLayer.frame
+            let base = videoSize().width > 0 ? AVMakeRect(aspectRatio: videoSize(), insideRect: CGRect(origin: .zero, size: a.size)) : CGRect(origin: .zero, size: a.size)
+            let w = base.width * zoom, h = base.height * zoom
+            let local = CGPoint(x: loc.x - a.minX, y: loc.y - a.minY)
+            viewCenter.x = min(max(st.anchor.x + (a.width / 2 - local.x) / w, 0), 1)
+            viewCenter.y = min(max(st.anchor.y + (a.height / 2 - local.y) / h, 0), 1)
+            layoutVideo()
+        default:
+            if zoom < 1.08 { zoom = 1; viewCenter = CGPoint(x: 0.5, y: 0.5); layoutVideo() }
+            pinchStart = nil
+            DispatchQueue.main.async { self.pinchEngaged = false }
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if isSplit {
             let hinge = bounds.midY
-            videoLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hinge - 4)
+            clipLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hinge - 4)
             let bottomInset = max(safeAreaInsets.bottom, 12)
             padView.frame = CGRect(x: 14, y: hinge + 14, width: bounds.width - 28, height: bounds.maxY - hinge - 14 - bottomInset - 56)
             padView.isHidden = false
         } else {
-            videoLayer.frame = bounds
+            clipLayer.frame = bounds
             padView.isHidden = true
         }
         CATransaction.commit()
+        layoutVideo()
         reportSplit()
     }
-    /// Where the Mac's picture actually is, in view coordinates (aspect-fit inside the video layer's frame).
-    private var videoRect: CGRect {
-        let vs = videoSize(), f = videoLayer.frame
-        return vs.width > 0 ? AVMakeRect(aspectRatio: vs, insideRect: f) : f
-    }
+    /// Where the Mac's picture is, in view coordinates (zoomed and panned inside the clipping area).
+    private var videoRect: CGRect { videoLayer.frame.offsetBy(dx: clipLayer.frame.minX, dy: clipLayer.frame.minY) }
+    /// call when the Mac's picture size changes (e.g. half-fold resize)
+    func videoSizeChanged() { layoutVideo() }
     override var canBecomeFirstResponder: Bool { true }
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -120,12 +190,13 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         return (Float(min(max((p.x - r.minX) / r.width, 0), 1)), Float(min(max((p.y - r.minY) / r.height, 0), 1)))
     }
     private var cursor = CGPoint(x: 0.5, y: 0.5)                    // normalized, last position sent
-    private func move(_ p: CGPoint) { let (x, y) = norm(p); cursor = CGPoint(x: CGFloat(x), y: CGFloat(y)); onInput?(.move(x: x, y: y)) }
+    private func move(_ p: CGPoint) { let (x, y) = norm(p); cursor = CGPoint(x: CGFloat(x), y: CGFloat(y)); onInput?(.move(x: x, y: y)); follow() }
     private func moveBy(_ d: CGPoint) {
         let r = videoRect
         let speed: CGFloat = 1.6
         cursor.x = min(max(cursor.x + d.x * speed / r.width, 0), 1); cursor.y = min(max(cursor.y + d.y * speed / r.height, 0), 1)
         onInput?(.move(x: Float(cursor.x), y: Float(cursor.y)))
+        follow()
     }
     private func buttonAtCursor(_ b: UInt8, _ down: Bool) { onInput?(.button(button: b, down: down, x: Float(cursor.x), y: Float(cursor.y))) }
     private func button(_ b: UInt8, _ down: Bool, _ p: CGPoint) { let (x, y) = norm(p); onInput?(.button(button: b, down: down, x: x, y: y)) }
@@ -154,14 +225,21 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             let p: CGPoint
             if t.type == .indirectPointer { b = (event?.buttonMask.contains(.secondary) ?? false) ? 1 : 0; p = t.location(in: self) }
             else if isTouchpadClick(t) { b = 0; p = lastHover!.p }
-            else { continue }                                  // a finger on the glass: reserved for local pan/zoom (folded mode)
+            else { panTouch = (ObjectIdentifier(t), t.location(in: self)); continue }   // finger on the glass: pans when zoomed
             pressed[ObjectIdentifier(t)] = (b, p)
             button(b, true, p)
             if b == 0, settings().trigger == .longPress { armHold(t, at: p) }
         }
     }
+    private var panTouch: (id: ObjectIdentifier, last: CGPoint)?
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if touchMode { fingersMoved(touches.filter { $0.type == .direct }) }
+        if !touchMode, zoom > 1.01, !pinchEngaged, let pt = panTouch, let t = touches.first(where: { ObjectIdentifier($0) == pt.id }) {
+            let p = t.location(in: self), f = videoLayer.frame
+            viewCenter.x = min(max(viewCenter.x - (p.x - pt.last.x) / f.width, 0), 1)
+            viewCenter.y = min(max(viewCenter.y - (p.y - pt.last.y) / f.height, 0), 1)
+            panTouch = (pt.id, p); layoutVideo()
+        }
         for t in touches where pressed[ObjectIdentifier(t)] != nil {
             let p = t.location(in: self)
             if let s = pressed[ObjectIdentifier(t)], hypot(p.x - s.start.x, p.y - s.start.y) > 8 { holdTimer?.invalidate() }
@@ -170,6 +248,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if touchMode { fingersEnded(touches.filter { $0.type == .direct }) }
+        if let pt = panTouch, touches.contains(where: { ObjectIdentifier($0) == pt.id }) { panTouch = nil }
         holdTimer?.invalidate()
         for t in touches { if let s = pressed.removeValue(forKey: ObjectIdentifier(t)) { button(s.button, false, t.location(in: self)) } }
     }
@@ -217,7 +296,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             guard let last = fingers[id] else { continue }
             d.x += p.x - last.x; d.y += p.y - last.y; n += 1; fingers[id] = p
         }
-        guard n > 0 else { return }
+        guard n > 0, !pinchEngaged else { return }
         d.x /= n; d.y /= n
         if !gestureMoved, hypot(d.x, d.y) > 2 { gestureMoved = true; dragTimer?.invalidate() }
         guard gestureMoved else { return }
@@ -233,7 +312,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         dragTimer?.invalidate()
         if touchDragging { buttonAtCursor(0, false) }
         else if touchScrolling { scroll(0, 0, .ended) }
-        else if !gestureMoved {
+        else if !gestureMoved && !pinchEngaged {
             let b: UInt8 = maxFingers >= 2 ? 1 : 0                  // tap = click, two-finger tap = right click
             buttonAtCursor(b, true); buttonAtCursor(b, false)
         }

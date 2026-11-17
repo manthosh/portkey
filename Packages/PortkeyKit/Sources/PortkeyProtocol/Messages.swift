@@ -13,6 +13,7 @@ public enum MessageType: UInt8, Sendable {
     case pong = 12            // u64 echoed host nanos
     case jitterReport = 21    // UTF-8 text, diagnostics
     case requestKeyframe = 22 // empty
+    case requestSize = 23     // SizeRequest (JSON): switch the Mac display to this point size (e.g. half-fold)
     case pointerMove = 30     // f32 x, f32 y (0…1 within the Mac display)
     case pointerButton = 31   // u8 button (0 left, 1 right), u8 down, f32 x, f32 y
     case scroll = 32          // f32 dx, f32 dy (points), u8 phase (ScrollPhase)
@@ -66,6 +67,13 @@ public struct HelloInfo: Codable, Sendable {
         self.appVersion = appVersion; self.deviceName = deviceName
         self.deviceID = deviceID; self.token = token; self.pairingCode = pairingCode
     }
+}
+
+public struct SizeRequest: Codable, Sendable {
+    public var pointsWide: Int, pointsHigh: Int
+    public init(pointsWide: Int, pointsHigh: Int) { self.pointsWide = pointsWide; self.pointsHigh = pointsHigh }
+    /// Smallest point size macOS accepts as a desktop at 2x (probed on macOS 27: 800×568 usable, 760×540 not).
+    public static let halfFold = SizeRequest(pointsWide: 800, pointsHigh: 568)
 }
 
 public struct PairResult: Codable, Sendable {

@@ -60,6 +60,11 @@ final class SessionController: ObservableObject {
     }
 
     func send(_ e: InputEvent) { client?.send(e.message) }
+    /// Half-fold: ask the Mac for its smallest desktop size; otherwise back to the phone's own size.
+    func requestHalfFoldSize(_ on: Bool) {
+        let r = on ? SizeRequest.halfFold : SizeRequest(pointsWide: 0, pointsHigh: 0)
+        client?.send(Framing.encode(.requestSize, (try? JSONEncoder().encode(r)) ?? Data()))
+    }
 
     private func stateChanged(_ st: StreamClient.State) {
         switch st {

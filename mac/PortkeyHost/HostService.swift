@@ -99,6 +99,8 @@ final class PhoneSession {
     private var statsTimer: Timer?
     private var ended = false
     private var deviceName = "iPhone"
+    private var baseSize = (951, 669)
+    private var currentSize = (0, 0)
     private var authenticated = false
 
     // network-queue state, guarded by stateLock
@@ -148,6 +150,8 @@ final class PhoneSession {
             if let n = r.u64() { stateLock.lock(); rttMs = Double(monotonicNanos() - n) / 1e6; stateLock.unlock() }
         case .requestKeyframe:
             Task { @MainActor in self.capture?.requestKeyframe() }
+        case .requestSize:
+            if let r = try? JSONDecoder().decode(SizeRequest.self, from: p) { Task { @MainActor in self.requestSize(r) } }
         case .jitterReport:
             stateLock.lock(); phoneReport = String(data: p, encoding: .utf8) ?? ""; stateLock.unlock()
         default: break
@@ -182,7 +186,11 @@ final class PhoneSession {
         helper.onLog = { [weak service] s in HostLog.write("display helper: \(s)"); Task { @MainActor in service?.lastEvent = "display: \(s)" } }
         helper.onEnded = { [weak self] why in Task { @MainActor in self?.end("display: \(why)") } }
         helper.onReady = { [weak self] r in Task { @MainActor in self?.displayReady(r) } }
-        do { try helper.start(pointsWide: max(w, 640), pointsHigh: max(ht, 400), mirror: true) }
+        helper.onResized = { [weak self] r in Task { @MainActor in self?.displayResized(r) } }
+        baseSize = (max(w, 800), max(ht, 568))
+        let alt = SizeRequest.halfFold
+        do { try helper.start(pointsWide: baseSize.0, pointsHigh: baseSize.1, mirror: true,
+                              alternates: baseSize == (alt.pointsWide, alt.pointsHigh) ? [] : [(alt.pointsWide, alt.pointsHigh)]) }
         catch { refuse(error.localizedDescription) }
     }
 
@@ -190,6 +198,23 @@ final class PhoneSession {
         guard !ended, let service else { return }
         HostLog.write("display ready: \(r.pointsWide)×\(r.pointsHigh) pt, \(r.pixelsWide)×\(r.pixelsHigh) px")
         injector.displayID = r.displayID
+        Task { @MainActor in
+            guard await self.startCapture(r) else { return }
+            self.activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+                                                                   reason: "Portkey session")
+            let awdlOff = service.awdlOffDuringSession && self.awdl.disableForSession()
+            self.live = true
+            HostLog.write("streaming (AWDL \(awdlOff ? "off" : "unchanged"))")
+            service.sessionLive(self.deviceName)
+            self.statsTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        }
+    }
+
+    /// (Re)starts capture + encoding at the display's current size and tells the phone.
+    @discardableResult
+    private func startCapture(_ r: DisplayHelperClient.Ready) async -> Bool {
+        capture?.stop()
+        currentSize = (r.pointsWide, r.pointsHigh)
         let enc = CaptureEncoder(displayID: r.displayID, pixelsWide: r.pixelsWide, pixelsHigh: r.pixelsHigh)
         enc.onConfig = { [transport] cfg in transport.send(Framing.encode(.videoConfig, cfg)) }
         enc.onFrame = { [weak self, transport] h, nal in
@@ -205,16 +230,24 @@ final class PhoneSession {
         let info = SessionInfo(pointsWide: r.pointsWide, pointsHigh: r.pointsHigh, pixelsWide: r.pixelsWide, pixelsHigh: r.pixelsHigh,
                                mode: "mirror", transport: transport.kind.rawValue)
         transport.send(Framing.encode(.sessionInfo, (try? JSONEncoder().encode(info)) ?? Data()))
-        Task { @MainActor in
-            do { try await enc.start() } catch { self.refuse("Capture failed: \(error.localizedDescription)"); return }
-            self.activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
-                                                                   reason: "Portkey session")
-            let awdlOff = service.awdlOffDuringSession && self.awdl.disableForSession()
-            self.live = true
-            HostLog.write("streaming (AWDL \(awdlOff ? "off" : "unchanged"))")
-            service.sessionLive(self.deviceName)
-            self.statsTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
-        }
+        do { try await enc.start(); return true }
+        catch { refuse("Capture failed: \(error.localizedDescription)"); return false }
+    }
+
+    private func requestSize(_ r: SizeRequest) {
+        guard live, !ended else { return }
+        // only the sizes registered with the helper: the phone's own size, or the half-fold minimum
+        let want = (r.pointsWide, r.pointsHigh) == (SizeRequest.halfFold.pointsWide, SizeRequest.halfFold.pointsHigh)
+            ? (r.pointsWide, r.pointsHigh) : baseSize
+        guard want != currentSize else { return }
+        HostLog.write("resize requested: \(want.0)×\(want.1) pt")
+        helper.setMode(want.0, want.1)
+    }
+
+    private func displayResized(_ r: DisplayHelperClient.Ready) {
+        guard !ended else { return }
+        HostLog.write("display resized: \(r.pointsWide)×\(r.pointsHigh) pt")
+        Task { @MainActor in await self.startCapture(r) }
     }
 
     private func tick() {

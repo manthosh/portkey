@@ -139,7 +139,7 @@ struct SessionView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            InputHost(session: session, touchMode: touchMode, softKeyboard: $softKeyboard, split: $split,
+            InputHost(session: session, videoSize: session.videoSize, touchMode: touchMode, softKeyboard: $softKeyboard, split: $split,
                       toggleControls: { withAnimation(.snappy) { showControls.toggle() } },
                       note: { n in note = n; DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { if note == n { note = "" } } })
                 .ignoresSafeArea()
@@ -210,6 +210,7 @@ struct SessionView: View {
             }
         }
         .task { try? await Task.sleep(for: .seconds(8)); hintExpired = true }
+        .onChange(of: split) { _, on in session.requestHalfFoldSize(on) }
         .onAppear { if session.startWithTouchControls { touchMode = true } }
         // iOS may not close the socket when the app is suspended; hang up cleanly so the Mac restores its screen now
         .onChange(of: scenePhase) { _, p in
@@ -249,6 +250,7 @@ struct SessionView: View {
 struct InputHost: UIViewRepresentable {
     @EnvironmentObject var store: Store
     let session: SessionController
+    var videoSize: CGSize
     var touchMode: Bool
     @Binding var softKeyboard: Bool
     @Binding var split: Bool
@@ -270,6 +272,7 @@ struct InputHost: UIViewRepresentable {
         return v
     }
     func updateUIView(_ v: InputView, context: Context) {
+        v.videoSizeChanged()                       // the Mac's picture size can change (half-fold resize)
         if v.touchMode != touchMode { v.touchMode = touchMode }
         if v.softKeyboardVisible != softKeyboard { v.showSoftKeyboard(softKeyboard) }
     }

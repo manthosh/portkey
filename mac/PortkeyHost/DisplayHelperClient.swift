@@ -6,6 +6,7 @@ import CoreGraphics
 final class DisplayHelperClient: @unchecked Sendable {
     struct Ready { let displayID: CGDirectDisplayID; let pointsWide: Int, pointsHigh: Int, pixelsWide: Int, pixelsHigh: Int }
     var onReady: ((Ready) -> Void)?
+    var onResized: ((Ready) -> Void)?
     var onEnded: ((String) -> Void)?
     var onLog: ((String) -> Void)?
 
@@ -14,13 +15,13 @@ final class DisplayHelperClient: @unchecked Sendable {
     private var buffer = Data()
     private var finished = false
 
-    func start(pointsWide: Int, pointsHigh: Int, mirror: Bool) throws {
+    func start(pointsWide: Int, pointsHigh: Int, mirror: Bool, alternates: [(Int, Int)] = []) throws {
         guard let exe = Bundle.main.url(forAuxiliaryExecutable: "PortkeyDisplayHelper") else {
             throw NSError(domain: "Portkey", code: 2, userInfo: [NSLocalizedDescriptionKey: "Display helper missing from the app bundle"])
         }
         let p = Process()
         p.executableURL = exe
-        p.arguments = [String(pointsWide), String(pointsHigh), mirror ? "mirror" : "extend"]
+        p.arguments = [String(pointsWide), String(pointsHigh), mirror ? "mirror" : "extend"] + alternates.flatMap { [String($0.0), String($0.1)] }
         let out = Pipe(), inp = Pipe()
         p.standardOutput = out; p.standardInput = inp; p.standardError = FileHandle.nullDevice
         out.fileHandleForReading.readabilityHandler = { [weak self] h in
@@ -32,6 +33,8 @@ final class DisplayHelperClient: @unchecked Sendable {
         try p.run()
         process = p; input = inp
     }
+
+    func setMode(_ w: Int, _ h: Int) { try? input?.fileHandleForWriting.write(contentsOf: Data("mode \(w) \(h)\n".utf8)) }
 
     /// Ask the helper to restore the layout and exit. Safe to call more than once.
     func stop() {
@@ -50,8 +53,8 @@ final class DisplayHelperClient: @unchecked Sendable {
             buffer.removeSubrange(buffer.startIndex ... nl)
             guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let ev = obj["event"] as? String else { continue }
             switch ev {
-            case "ready":
-                onReady?(Ready(displayID: CGDirectDisplayID(obj["displayID"] as? Int ?? 0),
+            case "ready", "resized":
+                (ev == "ready" ? onReady : onResized)?(Ready(displayID: CGDirectDisplayID(obj["displayID"] as? Int ?? 0),
                                pointsWide: obj["pointsWide"] as? Int ?? 0, pointsHigh: obj["pointsHigh"] as? Int ?? 0,
                                pixelsWide: obj["pixelsWide"] as? Int ?? 0, pixelsHigh: obj["pixelsHigh"] as? Int ?? 0))
             case "error", "ended": finish(obj["message"] as? String ?? obj["reason"] as? String ?? ev)
