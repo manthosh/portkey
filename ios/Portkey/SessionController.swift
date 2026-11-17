@@ -30,8 +30,9 @@ final class SessionController: ObservableObject {
     nonisolated(unsafe) private var lastArrival: UInt64 = 0, lastCapture: UInt64 = 0, lateness: [Double] = []
     nonisolated private let timebaseInfo: mach_timebase_info_data_t = { var i = mach_timebase_info_data_t(); mach_timebase_info(&i); return i }()
 
-    init(mac: SavedMac, store: Store, pairingCode: String? = nil) {
-        self.mac = mac; self.store = store; self.pairingCode = pairingCode
+    let startWithTouchControls: Bool
+    init(mac: SavedMac, store: Store, pairingCode: String? = nil, touchControls: Bool = false) {
+        self.mac = mac; self.store = store; self.pairingCode = pairingCode; startWithTouchControls = touchControls
         layer.videoGravity = .resizeAspect
         var tb: CMTimebase?
         CMTimebaseCreateWithSourceClock(allocator: nil, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &tb)

@@ -19,19 +19,20 @@ struct RootView: View {
     var body: some View {
         if let session {
             SessionView(session: session, onClose: { self.session = nil },
-                        onReconnect: { let m = session.mac; self.session = nil; DispatchQueue.main.async { connect(m) } })
+                        onReconnect: { let m = session.mac, t = session.startWithTouchControls; self.session = nil
+                                       DispatchQueue.main.async { connect(m, touch: t) } })
                 .persistentSystemOverlays(.hidden).statusBarHidden()
         } else {
             NavigationStack {
-                MacsList(onConnect: { connect($0) }, showAdd: $showAdd, showSettings: $showSettings)
+                MacsList(onConnect: { connect($0, touch: $1) }, showAdd: $showAdd, showSettings: $showSettings)
             }
             .sheet(isPresented: $showAdd) { AddMacView { mac, code in showAdd = false; connect(mac, code: code) } }
             .sheet(isPresented: $showSettings) { SettingsView() }
         }
     }
 
-    private func connect(_ mac: SavedMac, code: String? = nil) {
-        let s = SessionController(mac: mac, store: store, pairingCode: code)
+    private func connect(_ mac: SavedMac, code: String? = nil, touch: Bool = false) {
+        let s = SessionController(mac: mac, store: store, pairingCode: code, touchControls: touch)
         session = s
         s.connect()
     }
@@ -41,7 +42,7 @@ struct RootView: View {
 
 struct MacsList: View {
     @EnvironmentObject var store: Store
-    var onConnect: (SavedMac) -> Void
+    var onConnect: (SavedMac, Bool) -> Void      // (mac, start with touch controls)
     @Binding var showAdd: Bool
     @Binding var showSettings: Bool
 
@@ -49,7 +50,7 @@ struct MacsList: View {
         List {
             Section {
                 ForEach(store.macs) { mac in
-                    Button { onConnect(mac) } label: {
+                    Button { onConnect(mac, false) } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "laptopcomputer").font(.title3).foregroundStyle(.white)
                                 .frame(width: 40, height: 40).background(.indigo, in: RoundedRectangle(cornerRadius: 10))
@@ -63,10 +64,15 @@ struct MacsList: View {
                         }
                     }
                     .swipeActions { Button("Remove", role: .destructive) { store.remove(mac) } }
+                    .contextMenu {
+                        Button { onConnect(mac, false) } label: { Label("Connect", systemImage: "keyboard") }
+                        Button { onConnect(mac, true) } label: { Label("Connect with touch controls", systemImage: "hand.tap") }
+                        Button(role: .destructive) { store.remove(mac) } label: { Label("Remove", systemImage: "trash") }
+                    }
                 }
             } footer: {
                 Text(store.macs.isEmpty ? "Add your Mac with the + button. Portkey Host must be running on it, and Tailscale on both."
-                                        : "Tap to connect. Swipe left to remove.")
+                                        : "Tap to connect. Press and hold for on-screen touch controls, if you don't have a keyboard with you.")
             }
         }
         .navigationTitle("Macs")
@@ -122,13 +128,16 @@ struct SessionView: View {
     // UIAccessibility.isAssistiveTouchRunning reads false on this phone even when it's on, so the touchpad hint
     // is shown only until a pointer is actually seen (remembered), and for at most 8 s per session
     @AppStorage("pointerSeen") private var pointerSeen = false
+    @State private var touchMode = false
+    @State private var softKeyboard = false
     @State private var hintExpired = false
     @State private var note = ""
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            InputHost(session: session, toggleControls: { withAnimation(.snappy) { showControls.toggle() } },
+            InputHost(session: session, touchMode: touchMode, softKeyboard: $softKeyboard,
+                      toggleControls: { withAnimation(.snappy) { showControls.toggle() } },
                       note: { n in note = n; DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { if note == n { note = "" } } })
                 .ignoresSafeArea()
 
@@ -165,7 +174,7 @@ struct SessionView: View {
                     }
                     .accessibilityLabel("Show controls").focusable(false)
                 }
-                if !pointerSeen, !hintExpired, case .live = session.phase {
+                if !pointerSeen, !hintExpired, !touchMode, case .live = session.phase {
                     // On iPhone a touchpad/mouse only works through AssistiveTouch (iPadOS has native pointers)
                     Text("Touchpad not working? Turn on AssistiveTouch: Settings › Accessibility › Touch › AssistiveTouch. Tip: turn off its “Always Show Menu” to hide the floating button.")
                         .font(.callout).multilineTextAlignment(.center).padding(10).frame(maxWidth: 520)
@@ -192,6 +201,7 @@ struct SessionView: View {
             }
         }
         .task { try? await Task.sleep(for: .seconds(8)); hintExpired = true }
+        .onAppear { if session.startWithTouchControls { touchMode = true } }
         // iOS may not close the socket when the app is suspended; hang up cleanly so the Mac restores its screen now
         .onChange(of: scenePhase) { _, p in
             if p == .background, session.phase != .ended("") { session.disconnect("Disconnected while Portkey was in the background.") }
@@ -200,6 +210,11 @@ struct SessionView: View {
 
     private var controlsBar: some View {
         HStack(spacing: 4) {
+            barButton(touchMode ? "Touchpad" : "Touch", touchMode ? "rectangle.and.hand.point.up.left" : "hand.tap") {
+                touchMode.toggle()
+                if touchMode { flash("Touch mode: drag to move · tap to click · two fingers to scroll or right-click · touch, pause, drag to drag") }
+            }
+            barButton("Keyboard", "keyboard") { softKeyboard.toggle(); showControls = false }
             barButton("Stats", "chart.bar") { store.showStats.toggle() }
             barButton("Settings", "slider.horizontal.3") { showSettings = true; showControls = false }
             barButton("Hide", "chevron.down") { showControls = false }
@@ -216,6 +231,7 @@ struct SessionView: View {
         }
         .buttonStyle(.plain)
     }
+    private func flash(_ s: String) { note = s; DispatchQueue.main.asyncAfter(deadline: .now() + 4) { if note == s { note = "" } } }
     private func markConnected() {
         var m = session.mac; m.lastConnected = Date(); store.upsert(m)
     }
@@ -224,6 +240,8 @@ struct SessionView: View {
 struct InputHost: UIViewRepresentable {
     @EnvironmentObject var store: Store
     let session: SessionController
+    var touchMode: Bool
+    @Binding var softKeyboard: Bool
     let toggleControls: () -> Void
     let note: (String) -> Void
     func makeUIView(context: Context) -> InputView {
@@ -232,12 +250,17 @@ struct InputHost: UIViewRepresentable {
         v.onToggleControls = toggleControls
         v.onNote = note
         v.onPointerSeen = { UserDefaults.standard.set(true, forKey: "pointerSeen") }
+        let kb = $softKeyboard
+        v.onSoftKeyboardChange = { shown in if kb.wrappedValue != shown { kb.wrappedValue = shown } }
         v.videoSize = { [weak session] in session?.videoSize ?? .zero }
         let s = store
         v.settings = { (s.scrollScale, s.momentum, s.spacesSwipe, s.optionTabSwitcher, s.controlsTrigger) }
         return v
     }
-    func updateUIView(_ v: InputView, context: Context) {}
+    func updateUIView(_ v: InputView, context: Context) {
+        if v.touchMode != touchMode { v.touchMode = touchMode }
+        if v.softKeyboardVisible != softKeyboard { v.showSoftKeyboard(softKeyboard) }
+    }
 }
 
 // MARK: - settings

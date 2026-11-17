@@ -14,6 +14,17 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     var onNote: ((String) -> Void)?
     var onPointerSeen: (() -> Void)?
     private var pointerReported = false
+
+    /// Touch mode: the screen is a trackpad (drag = move, tap = click, two-finger tap = right click,
+    /// two-finger drag = scroll, touch-pause-drag = drag). For when the Acer keyboard isn't around.
+    var touchMode = false { didSet { resetFingers() } }
+    private let softKeyboard = SoftKeyboardView()
+    var softKeyboardVisible: Bool { softKeyboard.isFirstResponder }
+    var onSoftKeyboardChange: ((Bool) -> Void)?
+    func showSoftKeyboard(_ show: Bool) {
+        if show { _ = softKeyboard.becomeFirstResponder() } else { _ = softKeyboard.resignFirstResponder(); claimKeyboard() }
+        onSoftKeyboardChange?(show)
+    }
     var videoSize: () -> CGSize = { .zero }
     var settings: () -> (scrollScale: Double, momentum: Bool, spacesSwipe: Bool, optionTab: Bool, trigger: Store.ControlsTrigger) =
         { (1, true, true, true, .longPress) }
@@ -31,6 +42,15 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         scroll.allowedScrollTypesMask = .all
         scroll.allowedTouchTypes = []
         addGestureRecognizer(scroll)
+        softKeyboard.frame = CGRect(x: 0, y: 0, width: 1, height: 1); softKeyboard.alpha = 0.01
+        addSubview(softKeyboard)
+        softKeyboard.onKey = { [weak self] hid, flags in
+            guard let self, let mac = hidToMac[hid] else { return }
+            let f = flags | self.flags()
+            self.onInput?(.key(code: UInt16(mac), down: true, flags: f)); self.onInput?(.key(code: UInt16(mac), down: false, flags: f))
+        }
+        softKeyboard.onHardwarePress = { [weak self] hid, down in self?.keyChanged(hid, down) }
+        softKeyboard.onDone = { [weak self] in self?.showSoftKeyboard(false) }
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() { super.layoutSubviews(); videoLayer.frame = bounds }
@@ -40,7 +60,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         guard window != nil else { return }
         for delay in [0.0, 0.3, 1.0] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.claimKeyboard() } }
     }
-    func claimKeyboard() { if !isFirstResponder { _ = becomeFirstResponder() } }
+    func claimKeyboard() { if !isFirstResponder && !softKeyboard.isFirstResponder { _ = becomeFirstResponder() } }
     func pointerInteraction(_ i: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? { .hidden() }
 
     // MARK: geometry
@@ -49,7 +69,16 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         let r = vs.width > 0 ? AVMakeRect(aspectRatio: vs, insideRect: bounds) : bounds
         return (Float(min(max((p.x - r.minX) / r.width, 0), 1)), Float(min(max((p.y - r.minY) / r.height, 0), 1)))
     }
-    private func move(_ p: CGPoint) { let (x, y) = norm(p); onInput?(.move(x: x, y: y)) }
+    private var cursor = CGPoint(x: 0.5, y: 0.5)                    // normalized, last position sent
+    private func move(_ p: CGPoint) { let (x, y) = norm(p); cursor = CGPoint(x: CGFloat(x), y: CGFloat(y)); onInput?(.move(x: x, y: y)) }
+    private func moveBy(_ d: CGPoint) {
+        let vs = videoSize()
+        let r = vs.width > 0 ? AVMakeRect(aspectRatio: vs, insideRect: bounds) : bounds
+        let speed: CGFloat = 1.6
+        cursor.x = min(max(cursor.x + d.x * speed / r.width, 0), 1); cursor.y = min(max(cursor.y + d.y * speed / r.height, 0), 1)
+        onInput?(.move(x: Float(cursor.x), y: Float(cursor.y)))
+    }
+    private func buttonAtCursor(_ b: UInt8, _ down: Bool) { onInput?(.button(button: b, down: down, x: Float(cursor.x), y: Float(cursor.y))) }
     private func button(_ b: UInt8, _ down: Bool, _ p: CGPoint) { let (x, y) = norm(p); onInput?(.button(button: b, down: down, x: x, y: y)) }
 
     // MARK: pointer
@@ -68,7 +97,9 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     private var pressed: [ObjectIdentifier: (button: UInt8, start: CGPoint)] = [:]
     private var holdTimer: Timer?
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if touchMode { fingersBegan(touches.filter { $0.type == .direct }) }
         for t in touches {
+            if touchMode && t.type == .direct { continue }
             claimKeyboard()
             let b: UInt8
             let p: CGPoint
@@ -81,6 +112,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if touchMode { fingersMoved(touches.filter { $0.type == .direct }) }
         for t in touches where pressed[ObjectIdentifier(t)] != nil {
             let p = t.location(in: self)
             if let s = pressed[ObjectIdentifier(t)], hypot(p.x - s.start.x, p.y - s.start.y) > 8 { holdTimer?.invalidate() }
@@ -88,6 +120,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if touchMode { fingersEnded(touches.filter { $0.type == .direct }) }
         holdTimer?.invalidate()
         for t in touches { if let s = pressed.removeValue(forKey: ObjectIdentifier(t)) { button(s.button, false, t.location(in: self)) } }
     }
@@ -102,6 +135,60 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             self.button(s.button, false, s.start)
             self.onToggleControls?()
         }
+    }
+
+    // MARK: touch mode (screen as a trackpad)
+    private var fingers: [ObjectIdentifier: CGPoint] = [:]
+    private var maxFingers = 0
+    private var gestureMoved = false
+    private var touchDragging = false
+    private var touchScrolling = false
+    private var dragTimer: Timer?
+    private func resetFingers() {
+        if touchDragging { buttonAtCursor(0, false) }
+        if touchScrolling { scroll(0, 0, .ended) }
+        fingers = [:]; maxFingers = 0; gestureMoved = false; touchDragging = false; touchScrolling = false; dragTimer?.invalidate()
+    }
+    private func fingersBegan(_ ts: Set<UITouch>) {
+        guard !ts.isEmpty else { return }
+        for t in ts { fingers[ObjectIdentifier(t)] = t.location(in: self) }
+        maxFingers = max(maxFingers, fingers.count)
+        if fingers.count == 1 && maxFingers == 1 {
+            dragTimer?.invalidate()
+            dragTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+                guard let self, !self.gestureMoved, self.fingers.count == 1 else { return }
+                self.touchDragging = true; self.buttonAtCursor(0, true)          // touch, pause, then drag
+            }
+        } else { dragTimer?.invalidate() }
+    }
+    private func fingersMoved(_ ts: Set<UITouch>) {
+        var d = CGPoint.zero, n: CGFloat = 0
+        for t in ts {
+            let id = ObjectIdentifier(t), p = t.location(in: self)
+            guard let last = fingers[id] else { continue }
+            d.x += p.x - last.x; d.y += p.y - last.y; n += 1; fingers[id] = p
+        }
+        guard n > 0 else { return }
+        d.x /= n; d.y /= n
+        if !gestureMoved, hypot(d.x, d.y) > 2 { gestureMoved = true; dragTimer?.invalidate() }
+        guard gestureMoved else { return }
+        if fingers.count >= 2 {
+            if !touchScrolling { touchScrolling = true; scroll(d.x, d.y, .began) } else { scroll(d.x, d.y, .changed) }
+        } else {
+            moveBy(d)
+        }
+    }
+    private func fingersEnded(_ ts: Set<UITouch>) {
+        for t in ts { fingers[ObjectIdentifier(t)] = nil }
+        guard fingers.isEmpty else { return }
+        dragTimer?.invalidate()
+        if touchDragging { buttonAtCursor(0, false) }
+        else if touchScrolling { scroll(0, 0, .ended) }
+        else if !gestureMoved {
+            let b: UInt8 = maxFingers >= 2 ? 1 : 0                  // tap = click, two-finger tap = right click
+            buttonAtCursor(b, true); buttonAtCursor(b, false)
+        }
+        maxFingers = 0; gestureMoved = false; touchDragging = false; touchScrolling = false
     }
 
     // MARK: scroll (phases + phone-side momentum)
@@ -153,7 +240,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     private var swallowUps: Set<Int> = []
     private let burstWindow: CFTimeInterval = 0.06
 
-    private func flags() -> UInt32 { held.reduce(0) { $0 | (modBits[$1] ?? 0) } }
+    func flags() -> UInt32 { held.reduce(0) { $0 | (modBits[$1] ?? 0) } }
     private func key(_ hid: Int, _ down: Bool, _ f: UInt32) {
         guard let mac = hidToMac[hid] else { return }
         onInput?(.key(code: UInt16(mac), down: down, flags: f))
@@ -171,7 +258,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     }
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { pressesEnded(presses, with: event) }
 
-    private func keyChanged(_ hid: Int, _ down: Bool) {
+    func keyChanged(_ hid: Int, _ down: Bool) {
         if down { guard held.insert(hid).inserted else { return } } else { guard held.remove(hid) != nil else { return } }
         let s = settings()
         let isArrowLR = hid == 79 || hid == 80, isArrowUD = hid == 81 || hid == 82

@@ -27,6 +27,7 @@ final class InputInjector {
 
     /// Releases anything still held (buttons, modifiers) — call when a session ends mid-gesture.
     func releaseAll() {
+        stopRepeat()
         for b in 0 ..< 2 where down[b] { button(b, false, 0.5, 0.5) }
         for code: UInt16 in [55, 56, 58, 59, 54, 60, 61, 62] { key(code, false, 0) }
     }
@@ -74,8 +75,32 @@ final class InputInjector {
         e.post(tap: .cghidEventTap)
     }
     private static let fnKeys: Set<UInt16> = [115, 116, 117, 119, 121, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+    // Key repeat: macOS only auto-repeats keys from real keyboards, so a held key is repeated here,
+    // with the Mac's own Key Repeat / Delay settings. Like a real keyboard, only the last key pressed repeats.
+    private var repeatTimer: Timer?
+    private var repeatCode: UInt16?
+    private func startRepeat(_ code: UInt16, _ flags: UInt32) {
+        stopRepeat()
+        repeatCode = code
+        let interval = max(NSEvent.keyRepeatInterval, 0.015)
+        let t = Timer(fire: Date().addingTimeInterval(NSEvent.keyRepeatDelay), interval: interval, repeats: true) { [weak self] _ in
+            self?.post(code, true, flags, autorepeat: true)
+        }
+        RunLoop.main.add(t, forMode: .common)
+        repeatTimer = t
+    }
+    private func stopRepeat() { repeatTimer?.invalidate(); repeatTimer = nil; repeatCode = nil }
+
     private func key(_ code: UInt16, _ isDown: Bool, _ flags: UInt32) {
+        let isModifier = (54 ... 63).contains(code)
+        if isDown && !isModifier { startRepeat(code, flags) }
+        else if !isDown && code == repeatCode { stopRepeat() }
+        post(code, isDown, flags, autorepeat: false)
+    }
+
+    private func post(_ code: UInt16, _ isDown: Bool, _ flags: UInt32, autorepeat: Bool) {
         guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: isDown) else { return }
+        if autorepeat { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         if (54 ... 63).contains(code) { e.type = .flagsChanged }
         var f = UInt64(flags) & 0x1F0000
         if (123 ... 126).contains(code) { f |= 0x200000 | 0x800000 }
