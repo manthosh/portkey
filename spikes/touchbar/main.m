@@ -12,6 +12,7 @@ extern DFRTouchBarRef DFRTouchBarSimulatorGetTouchBar(DFRTouchBarSimulatorRef si
 extern void DFRTouchBarSimulatorInvalidate(DFRTouchBarSimulatorRef sim);
 extern CGDisplayStreamRef DFRTouchBarCreateDisplayStream(DFRTouchBarRef tb, int displayID, dispatch_queue_t q, CGDisplayStreamFrameAvailableHandler h);
 extern BOOL DFRSetStatus(int status);
+extern CGDisplayStreamRef SLSDFRDisplayStreamCreate(int displayID, dispatch_queue_t q, CGDisplayStreamFrameAvailableHandler h);
 extern int DFRGetStatus(void);
 extern CGSize DFRGetScreenSize(void);
 
@@ -30,7 +31,11 @@ int main(int argc, const char *argv[]) {
     printf("status after set: %d  screen size: %.0fx%.0f\n", DFRGetStatus(), DFRGetScreenSize().width, DFRGetScreenSize().height);
     __block int n = 0;
     int did = argc > 3 ? atoi(argv[3]) : 0;
-    CGDisplayStreamRef st = DFRTouchBarCreateDisplayStream(tb, did, dispatch_get_main_queue(),
+    int useSLS = argc > 4 ? atoi(argv[4]) : 0;
+    CGDisplayStreamRef st = useSLS ? SLSDFRDisplayStreamCreate(did, dispatch_get_main_queue(), ^(CGDisplayStreamFrameStatus status, uint64_t t, IOSurfaceRef surf, CGDisplayStreamUpdateRef upd) {
+        printf("SLS callback status=%d surf=%p %zux%zu\n", (int)status, surf, surf ? IOSurfaceGetWidth(surf) : 0, surf ? IOSurfaceGetHeight(surf) : 0); fflush(stdout);
+        if (status == kCGDisplayStreamFrameStatusFrameComplete && surf && n < 4) { CIImage *ci = [CIImage imageWithIOSurface:surf]; NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCIImage:ci]; [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[out stringByAppendingPathComponent:[NSString stringWithFormat:@"tb-%d.png", n]] atomically:YES]; n++; }
+      }) : DFRTouchBarCreateDisplayStream(tb, did, dispatch_get_main_queue(),
       ^(CGDisplayStreamFrameStatus status, uint64_t t, IOSurfaceRef surf, CGDisplayStreamUpdateRef upd) {
         printf("callback status=%d surf=%p\n", (int)status, surf); fflush(stdout); if (status != kCGDisplayStreamFrameStatusFrameComplete || !surf || n >= 4) return;
         size_t w = IOSurfaceGetWidth(surf), h = IOSurfaceGetHeight(surf);

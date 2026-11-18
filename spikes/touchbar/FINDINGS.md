@@ -8,3 +8,14 @@
 - Untried next route: host the Touch Bar's CoreAnimation context (`DFRElementGetCAContext` / `DFRCreateCAContext`)
   in an off-screen window with `CALayerHost` and capture that window with ScreenCaptureKit; taps via
   `DFRTouchBarSimulatorPostEventWithMouseActivity`. More reverse engineering, uncertain.
+
+## Follow-up (same day)
+
+- `DFRTouchBarSimulator` (ObjC) holds a `DFRTouchBar` whose `_handle` is a WindowServer DFR handle (14 here), not a
+  CGDirectDisplayID: the virtual Touch Bar never appears in `CGGetOnlineDisplayList`, so ScreenCaptureKit can't see it.
+- SkyLight exports `SLSDFRDisplayStreamCreate(int, queue, handler)` and Sidecar's `SLSDisplayStreamSidecarTouchBar`.
+  `SLSDFRDisplayStreamCreate(0|14, …)` from Terminal (no Screen Recording): stream object, zero callbacks.
+- Not yet tried: `SLSDFRDisplayStreamCreate` from a process that has Screen Recording, with the Mac's displays awake
+  (during the run `CGGetActiveDisplayList` returned 0 — displays asleep — which alone can stop all frames), and
+  Sidecar's `SLSDisplayStreamSidecarTouchBar` (signature unknown).
+- Timebox spent; parked. Menu commands from Accessibility cover the "per-app controls" need without private API.
