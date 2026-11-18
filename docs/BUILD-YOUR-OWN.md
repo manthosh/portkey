@@ -23,6 +23,8 @@ releases, so re-check the parts marked *private* or *quirk* on your versions.
   - Clicks, right-clicks, tap-to-drag following the Mac's own drag settings, and smooth scrolling with momentum.
   - Pinch-zoom, three-finger swipes for Spaces, Mission Control and App Exposé, and key repeat.
   - ⌘Tab and Spotlight, which take a workaround because iOS reserves both shortcuts.
+- **A floating shortcut panel.** It holds the front Mac app's own menu commands (read live through Accessibility)
+  above fixed shortcuts: Spotlight, the app switcher, Mission Control, Spaces, copy/paste/undo and Lock.
 - **Works on 5G.** Adaptive bitrate and frame skipping keep the picture responsive on mobile data.
 - **Unlocks a locked Mac.** If you're logged in and the Mac is locked, you see the lock screen and can type the
   password from the phone.
@@ -177,18 +179,30 @@ channels. `sudo ifconfig awdl0 down` cut p95 latency from about 85 ms to 17 ms. 
 - an adaptive **jitter buffer** on the phone: present each frame at capture time plus a delay equal to the worst
   recent lateness over about 3 s, capped at 100 ms, decaying slowly.
 
-**Congestion control (needed for 5G).** Without it, a fixed 20 Mb/s stream on a slower link queues up and the picture
-falls seconds behind; it looks like input is broken. What works:
+**Congestion control (needed for 5G and guest Wi-Fi).** Without it, a fixed 20 Mb/s stream on a slower link queues
+up and the picture falls seconds behind; it looks like input is broken. What works, after a few rounds of tuning:
 
-1. **Skip frames when the queue backs up.** Track frames sent but not yet acked. If the oldest one is more than
-   250 ms old, stop sending new frames. When it drains, force a keyframe and resume. The phone can't decode across a
-   gap, so a resume always starts from a keyframe.
-2. **Adapt the bitrate every 2 s against the path's own latency floor** (the lowest recent p50 of
-   capture→ack latency). 5G with Tailscale idles at about 130–160 ms; Wi-Fi at about 15 ms.
-   - Frames were skipped, or p50 is more than 80 ms above the floor: multiply the bitrate by 0.6, with a floor of
-     1.2 Mb/s.
-   - p95 is within 40 ms of the floor: multiply it by 1.2, up to 20 Mb/s.
-3. Expire unacked entries older than any acked frame, because frames arrive in order. Otherwise a frame the phone
+1. **Start low and climb.** Start at 4 Mb/s, not 12–20: a fast start on a slow link fills the socket buffer with
+   seconds of video before any feedback arrives.
+2. **Give the opening keyframe a grace period.** The first frame of a session (and of every resize) is a large
+   keyframe that can take half a second on a slow link. For 3 s after capture starts, don't cut the bitrate, and
+   only skip frames if the backlog passes 1.5 s.
+3. **Skip frames when the queue backs up.** Track frames sent but not yet acked. If the oldest one is more than
+   400 ms old, stop sending new frames. When it drains, force a keyframe and resume (the phone can't decode across a
+   gap), but **at most one forced keyframe every 2 s**: each keyframe is big, and forcing one after every skip makes a
+   cascade that pins the bitrate at the minimum.
+4. **Adapt the bitrate every 2 s against the path's own normal delay.**
+   - Measure capture → ack with **no RTT correction**: subtracting RTT/2 produced negative readings whenever the
+     queues were full, and a negative reading broke the controller.
+   - "Normal" is the **25th percentile** of the last 15 per-tick p50s, not the minimum: one lucky reading otherwise
+     makes the path's usual delay look like congestion forever. 5G or guest Wi-Fi with Tailscale sits at about
+     130–160 ms when healthy; home Wi-Fi at about 15 ms.
+   - Slack is `max(80 ms, half of normal)`. More than 3 frames skipped, or p50 above normal + slack: bitrate × 0.6,
+     floor 1.2 Mb/s. No skips and p95 within half the slack: × 1.3, up to 20 Mb/s.
+5. **Sharpen after motion.** A Space switch or a full-page scroll changes every pixel for half a second; at a low
+   bitrate the encoder smears it, and afterwards the still picture only sharpens slowly frame by frame. When a
+   frame is over 4× the average size, then frames go quiet again for 350 ms, force one keyframe (at most one a second).
+6. Expire unacked entries older than any acked frame, because frames arrive in order. Otherwise a frame the phone
    chose not to ack wedges the backlog forever.
 
 **QUIC?** The old `NWConnectionGroup` multi-stream API fails on macOS 27. The newer Swift API (`NetworkListener` +
@@ -255,6 +269,26 @@ When a hardware touchpad isn't around, the glass becomes the touchpad:
   2. If a touch arrives in that window and moves, it's a drag.
   3. When you lift mid-drag, keep holding for 0.8 s, or until the next tap if drag lock is on.
 
+### The shortcut panel
+
+- **Fixed shortcuts** (always there): Spotlight (⌘Space), App switcher, Mission Control (⌃↑), previous/next Space
+  (⌃← / ⌃→), Copy, Paste, Undo, Lock screen (⌃⌘Q) and a button that opens the on-screen keyboard. Send ⌘ shortcuts
+  with a real ⌘ press around the key, like a keyboard does.
+- **Where:** in the half-folded layout it's a fixed row above the touchpad. Everywhere else a small handle sits at the
+  bottom edge; tap or swipe it up to open a floating panel, which hides after 5 idle seconds or a touch elsewhere.
+  Scrolling inside the panel must pause that timer.
+- **The app switcher must stay open until the user picks.** First tap: hold ⌘, press Tab. Show a small bar with
+  ← / → (⌘⇧Tab / ⌘Tab), Switch (release ⌘) and Cancel (⌘Esc, then release ⌘); a click on an app icon picks it too.
+  An earlier version released ⌘ 1.2 s after the last tap, which switched before you could choose.
+- **Per-app commands from the menus.** The Mac host watches `NSWorkspace.didActivateApplicationNotification`, reads
+  the front app's menu bar with Accessibility (`AXUIElementCreateApplication` → `kAXMenuBarAttribute` → each menu's
+  items, keeping those with `AXMenuItemCmdChar`, building the label from `AXMenuItemCmdModifiers`: 1 = ⇧, 2 = ⌥,
+  4 = ⌃, 8 = no ⌘), skips the Apple and app menus, Window and Help, and anything already on the fixed row, and sends
+  up to 16 to the phone. A tap sends back an id; the host runs `AXUIElementPerformAction(item, kAXPressAction)`, so no
+  keys are involved and it works in every app. Number each list with a generation so a stale tap is ignored.
+- **Pan mode** (zoomed in on the small folded screen): a three-finger tap toggles it; in pan mode a two-finger drag
+  moves the view instead of scrolling the Mac. Two-finger double-tap won't do: two-finger tap is already right-click.
+
 ### Foldables
 
 - `UIHingeInteraction` (iOS 27.1) reports hinge state. Portrait plus half-folded means a split layout: Mac on top,
@@ -262,7 +296,22 @@ When a hardware touchpad isn't around, the glass becomes the touchpad:
 - When the iOS keyboard covers the bottom half, put your extra-keys row in the bottom screen yourself instead of as an
   `inputAccessoryView`, which otherwise floats over the hinge.
 
-## 8. Input on the Mac (injection)
+## 8. The Touch Bar (tried, parked)
+
+The idea was to show each app's own Touch Bar on the phone. On a Mac without a Touch Bar:
+
+- The private **DFRFoundation** framework still ships a simulator (what Sidecar and Touché use):
+  `DFRTouchBarSimulatorCreate(3, 0, 3)` returns a `DFRTouchBarSimulator`, `DFRTouchBarSimulatorGetTouchBar` a
+  `DFRTouchBar` of about 1004–1085 × 30 pt, and `DFRTouchBarSimulatorPostEventWithMouseActivity` exists for taps.
+- **Getting its pixels failed.** `DFRTouchBarCreateDisplayStream` returns a `CGDisplayStream`, but it never delivered a
+  frame (CGDisplayStream has been obsolete since macOS 15). The touch bar's `_handle` is a WindowServer DFR handle,
+  not a display ID, so ScreenCaptureKit can't see it.
+- Untested leads: SkyLight's `SLSDFRDisplayStreamCreate` from a process that has Screen Recording and while the Mac's
+  displays are awake, and Sidecar's `SLSDisplayStreamSidecarTouchBar`.
+- Fewer apps maintain Touch Bar layouts anyway. The menu commands above give per-app controls for every app without
+  private API, so that's what we shipped.
+
+## 9. Input on the Mac (injection)
 
 - Post `CGEvent`s at `.cghidEventTap` from a `CGEventSource(stateID: .hidSystemState)`.
 - **Arrows need extra flags** (keypad `0x200000` and fn `0x800000`) or system shortcuts like ⌃↑ and ⌃←/→ won't
@@ -277,7 +326,7 @@ When a hardware touchpad isn't around, the glass becomes the touchpad:
   `mouseEventClickState`.
 - The host app must run the AppKit event loop, or its own window freezes.
 
-## 9. A locked Mac (while you're logged in)
+## 10. A locked Mac (while you're logged in)
 
 Surprisingly simple. The user-session host app keeps running while the Mac is locked, and **ScreenCaptureKit can
 still capture the lock screen and injected input still reaches the password field.** No LoginWindow agent is needed.
@@ -293,7 +342,7 @@ still capture the lock screen and injected input still reaches the password fiel
 Before anyone logs in (right after a reboot) is a different problem: it needs a LoginWindow-session agent, and
 Tailscale must be running before login. We didn't build that.
 
-## 10. Pairing and security
+## 11. Pairing and security
 
 - The host shows a 6-digit code (valid 5 minutes, single use).
 - The phone sends the code in `hello`; the host returns a random per-phone token. The host stores only its SHA-256;
@@ -302,7 +351,7 @@ Tailscale must be running before login. We didn't build that.
 - The host only accepts tailnet peers (`100.64.0.0/10`) and serves one session at a time.
 - **Never log typed keys.** Log counts if you're debugging input.
 
-## 11. Suggested build order
+## 12. Suggested build order
 
 1. **Spike the virtual display** (one Swift file): create it at the phone's size at 2x, mirror, restore on exit. Do
    this with the Mac unlocked and while you're at it.
@@ -314,10 +363,11 @@ Tailscale must be running before login. We didn't build that.
    prompts shown in a real window on launch. Prompts shown from a menu-bar-only app can appear on another Space.
 6. **Polish:** congestion control, lock screen, foldable layouts, settings.
 
-## 12. Known limits
+## 13. Known limits
 
 - **Private API:** the virtual display can break with any macOS update.
-- **Free signing:** with a Personal Team the iPhone app expires every 7 days.
+- **Free signing:** with a Personal Team the iPhone app expires every 7 days. Installing over Wi-Fi needs the phone
+  unlocked and, in newer Xcode, "nearby"; a cable always works.
 - **Hardware touchpad drag:** lift-and-continue is impossible on hardware touchpads (iOS owns tap-drag).
 - **Before login:** a Mac that nobody is logged into isn't reachable with this design.
 - **Not built:** audio, file transfer, clipboard sync and multiple viewers.

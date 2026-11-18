@@ -120,8 +120,12 @@ final class PhoneSession {
     nonisolated(unsafe) private var rawLatencies: [Double] = []           // capture → ack, no RTT correction
     nonisolated(unsafe) private var graceUntil: UInt64 = 0                // startup: the first keyframe is big
     nonisolated(unsafe) private var lastForcedKey: UInt64 = 0
+    // after a burst of motion (Space switch, scrolling a whole page) the low-bitrate picture is smeared and only
+    // sharpens slowly; once frames go quiet again, send one fresh keyframe so the still picture is crisp at once
+    nonisolated(unsafe) private var lastBigFrame: UInt64 = 0
+    nonisolated(unsafe) private var refreshPending = false
     nonisolated(unsafe) private var skipping = false
-    private var bitrate = 4_000_000          // start low and climb (×1.2 per 2 s): a fast start on a slow link queues seconds of video
+    private var bitrate = 4_000_000          // start low and climb (×1.3 per 2 s): a fast start on a slow link queues seconds of video
     private var recentP50: [Double] = []
     private static let minBitrate = 1_200_000, maxBitrate = 20_000_000
     nonisolated(unsafe) private var lastHeard = monotonicNanos()        // any message from the phone
@@ -321,6 +325,13 @@ final class PhoneSession {
                 return
             }
             self.skipping = false
+            let typical = max(8_000, (enc?.bitrate ?? 4_000_000) / 8 / 60)                  // bytes in an average frame
+            if !h.isKeyframe, nal.count > typical * 4 { self.lastBigFrame = now; self.refreshPending = true }
+            if h.isKeyframe { self.refreshPending = false }
+            if self.refreshPending, now &- self.lastBigFrame > 350_000_000, nal.count < typical * 2,
+               now &- self.lastForcedKey > 1_000_000_000 {
+                self.refreshPending = false; self.lastForcedKey = now; enc?.requestKeyframe()
+            }
             self.captureTimes[h.frameId] = h.captureNanos
             if self.captureTimes.count > 600 { self.captureTimes.removeAll() }
             self.sentFrames += 1; self.sentBytes += nal.count
