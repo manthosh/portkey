@@ -26,6 +26,13 @@ final class Store: ObservableObject {
     @Published var momentum: Bool { didSet { d.set(momentum, forKey: "momentum") } }
     @Published var showStats: Bool { didSet { d.set(showStats, forKey: "showStats") } }
     @Published var touchControls: Bool { didSet { d.set(touchControls, forKey: "touchControls") } }
+    // shortcut bar / panel
+    @Published var shortcutIDs: [String] { didSet { d.set(shortcutIDs, forKey: "shortcutIDs") } }
+    @Published var customShortcuts: [ShortcutDef] { didSet { d.set(try? JSONEncoder().encode(customShortcuts), forKey: "customShortcuts") } }
+    @Published var shortcutBarHalfFold: Bool { didSet { d.set(shortcutBarHalfFold, forKey: "shortcutBarHalfFold") } }
+    @Published var shortcutPanel: Bool { didSet { d.set(shortcutPanel, forKey: "shortcutPanel") } }
+    func shortcut(_ id: String) -> ShortcutDef? { (ShortcutDef.builtIn + customShortcuts).first { $0.id == id } }
+    var activeShortcuts: [ShortcutDef] { shortcutIDs.compactMap(shortcut) }
 
     enum Smoothness: String, CaseIterable, Identifiable {
         case lowest, balanced, smooth
@@ -52,6 +59,10 @@ final class Store: ObservableObject {
         momentum = d.object(forKey: "momentum") as? Bool ?? true
         showStats = d.object(forKey: "showStats") as? Bool ?? false
         touchControls = d.object(forKey: "touchControls") as? Bool ?? false
+        shortcutIDs = d.stringArray(forKey: "shortcutIDs") ?? ShortcutDef.defaultIDs
+        customShortcuts = (d.data(forKey: "customShortcuts")).flatMap { try? JSONDecoder().decode([ShortcutDef].self, from: $0) } ?? []
+        shortcutBarHalfFold = d.object(forKey: "shortcutBarHalfFold") as? Bool ?? true
+        shortcutPanel = d.object(forKey: "shortcutPanel") as? Bool ?? true
         if let data = d.data(forKey: "macs"), let list = try? JSONDecoder().decode([SavedMac].self, from: data) { macs = list }
     }
 

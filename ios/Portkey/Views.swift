@@ -281,6 +281,10 @@ struct InputHost: UIViewRepresentable {
         if v.touchMode != touchMode { v.touchMode = touchMode }
         if v.softKeyboardVisible != softKeyboard { v.showSoftKeyboard(softKeyboard) }
         if v.menu != session.menuShortcuts { v.menu = session.menuShortcuts }
+        let sc = (store.activeShortcuts, store.shortcutBarHalfFold, store.shortcutPanel)
+        if v.shortcuts != sc.0 || v.showHalfFoldBar != sc.1 || v.showPanel != sc.2 {
+            v.shortcuts = sc.0; v.showHalfFoldBar = sc.1; v.showPanel = sc.2
+        }
     }
 }
 
@@ -311,6 +315,9 @@ struct SettingsView: View {
                 } header: { Text("Keyboard") } footer: {
                     Text("iOS keeps ⌘Tab and ⌘Space for itself, so ⌥Tab (Mac app switcher) and ⌥Space (Mac Spotlight) stand in for them. If keys like space or ⌘ don't reach the Mac, turn off Full Keyboard Access in Settings › Accessibility › Keyboards & Typing. The touchpad needs AssistiveTouch (Settings › Accessibility › Touch).")
                 }
+                Section {
+                    NavigationLink("Shortcut bar") { ShortcutSettingsView() }
+                } footer: { Text("Choose, reorder and add the shortcuts on the half-fold bar and the floating panel.") }
                 Section { Toggle("Show stats", isOn: $store.showStats) }
             }
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)

@@ -193,8 +193,8 @@ final class InputView: UIView, UIPointerInteractionDelegate, UIScrollViewDelegat
                 if shortcutBar.superview == nil { addSubview(shortcutBar) }
                 let barW = min(bounds.width - 28, 560)
                 shortcutBar.frame = CGRect(x: (bounds.width - barW) / 2, y: hinge + 12, width: barW, height: 52)
-                shortcutBar.isHidden = false
-                let padTop = shortcutBar.frame.maxY + 10
+                shortcutBar.isHidden = !showHalfFoldBar
+                let padTop = showHalfFoldBar ? shortcutBar.frame.maxY + 10 : hinge + 14
                 padView.frame = CGRect(x: 14, y: padTop, width: bounds.width - 28, height: bounds.maxY - padTop - bottomInset - 56)
                 padView.isHidden = false
             }
@@ -441,23 +441,29 @@ final class InputView: UIView, UIPointerInteractionDelegate, UIScrollViewDelegat
     }
 
     // MARK: shortcut bar (half-fold) — Touch Bar-style buttons for the Mac's everyday shortcuts
-    private lazy var shortcutBar: UIView = makeShortcutStack(labels: true, keys: false)
-    /// the fixed shortcuts; `labels` adds a caption under each icon, `keys` adds a button that opens the keyboard
+    private lazy var shortcutBar: UIStackView = makeShortcutStack(labels: true, keys: false)
+    /// the user's shortcuts (Settings › Shortcut bar), in order
+    var shortcuts: [ShortcutDef] = ShortcutDef.defaultIDs.compactMap { id in ShortcutDef.builtIn.first { $0.id == id } } {
+        didSet { if shortcuts != oldValue { fillShortcutStack(shortcutBar, labels: true, keys: false); fillShortcutStack(panelShortcuts, labels: false, keys: true) } }
+    }
+    var showHalfFoldBar = true { didSet { setNeedsLayout() } }
+    var showPanel = true { didSet { if !showPanel { panelShown = false }; setNeedsLayout() } }
+    /// `labels` adds a caption under each icon, `keys` adds a button that opens the keyboard
     private func makeShortcutStack(labels: Bool, keys: Bool) -> UIStackView {
         let stack = UIStackView(); stack.axis = .horizontal; stack.distribution = .fillEqually; stack.spacing = 6
-        var items: [(String, String, String, () -> Void)] = [
-            ("magnifyingglass", "Spotlight", "Spotlight", { [weak self] in self?.combo(49, 0x100000) }),
-            ("square.stack", "Apps", "App switcher", { [weak self] in self?.appSwitcherTap() }),
-            ("rectangle.3.group", "Mission", "Mission Control", { [weak self] in self?.combo(126, 0x40000) }),
-            ("chevron.left.2", "Space", "Previous Space", { [weak self] in self?.combo(123, 0x40000) }),
-            ("chevron.right.2", "Space", "Next Space", { [weak self] in self?.combo(124, 0x40000) }),
-            ("doc.on.doc", "Copy", "Copy", { [weak self] in self?.combo(8, 0x100000) }),
-            ("doc.on.clipboard", "Paste", "Paste", { [weak self] in self?.combo(9, 0x100000) }),
-            ("arrow.uturn.backward", "Undo", "Undo", { [weak self] in self?.combo(6, 0x100000) }),
-            ("lock", "Lock", "Lock screen", { [weak self] in self?.combo(12, 0x140000) }),      // ⌃⌘Q
-        ]
-        if keys { items.append(("keyboard", "Keys", "Keyboard", { [weak self] in self?.setPanel(false); self?.showSoftKeyboard(true) })) }
-        for (symbol, caption, label, action) in items {
+        fillShortcutStack(stack, labels: labels, keys: keys)
+        stack.isHidden = true
+        return stack
+    }
+    private func fillShortcutStack(_ stack: UIStackView, labels: Bool, keys: Bool) {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var items: [(String, String, String, Bool, () -> Void)] = shortcuts.map { d in
+            (d.symbol, d.caption, d.name, false, { [weak self] in
+                if d.special == "appSwitcher" { self?.appSwitcherTap() } else { self?.combo(d.key, d.flags) }
+            })
+        }
+        if keys { items.append(("keyboard", "Keys", "Keyboard", true, { [weak self] in self?.setPanel(false); self?.showSoftKeyboard(true) })) }
+        for (symbol, caption, label, accent, action) in items {
             var c = UIButton.Configuration.gray(); c.cornerStyle = .large
             c.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: labels ? 18 : 17, weight: .medium))
             if labels {
@@ -466,13 +472,12 @@ final class InputView: UIView, UIPointerInteractionDelegate, UIScrollViewDelegat
             }
             c.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
             c.baseForegroundColor = .white
-            c.background.backgroundColor = symbol == "keyboard" ? .systemBlue : UIColor(white: 1, alpha: 0.12)
+            c.background.backgroundColor = accent ? .systemBlue : UIColor(white: 1, alpha: 0.12)
             let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in action(); self?.panelTouched() })
             b.accessibilityLabel = label
+            b.titleLabel?.adjustsFontSizeToFitWidth = true
             stack.addArrangedSubview(b)
         }
-        stack.isHidden = true
-        return stack
     }
 
     // MARK: floating shortcut panel (everything but half-fold): a grabber at the bottom edge opens it; it holds the
@@ -557,7 +562,7 @@ final class InputView: UIView, UIPointerInteractionDelegate, UIScrollViewDelegat
         panelTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.setPanel(false) }
     }
     private func layoutPanel() {
-        let floating = !isSplit && !softKeyboard.isFirstResponder
+        let floating = showPanel && !isSplit && !softKeyboard.isFirstResponder
         if grabber.superview == nil { addSubview(grabber); addSubview(panel) }
         bringSubviewToFront(grabber); bringSubviewToFront(panel)
         let bottom = bounds.maxY - max(safeAreaInsets.bottom, 6)
