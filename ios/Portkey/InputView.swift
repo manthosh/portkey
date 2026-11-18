@@ -38,6 +38,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     }()
     private let softKeyboard = SoftKeyboardView()
     private lazy var inlineKeyRow: UIView = softKeyboard.makeKeyRow()
+    private var lastLayoutSize = CGSize.zero
     var softKeyboardVisible: Bool { softKeyboard.isFirstResponder }
     var onSoftKeyboardChange: ((Bool) -> Void)?
     func showSoftKeyboard(_ show: Bool) {
@@ -196,6 +197,12 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         }
         CATransaction.commit()
         softKeyboard.useAccessory = !isSplit
+        // iOS drops the keyboard's accessory row when the window changes size with the keyboard up (fold/unfold,
+        // rotation); reload it so the key row comes back
+        if bounds.size != lastLayoutSize {
+            lastLayoutSize = bounds.size
+            if softKeyboard.isFirstResponder { DispatchQueue.main.async { [weak self] in self?.softKeyboard.reloadInputViews() } }
+        }
         layoutVideo()
         reportSplit()
     }

@@ -73,35 +73,23 @@ final class SoftKeyboardView: UIView, UIKeyInput {
         return bar
     }()
     /// a row of the extra keys; can be made more than once (all copies share the sticky modifiers).
-    /// Keys keep their natural width on one line; on a narrow screen (folded) the row scrolls sideways.
+    /// Equal-width compact keys so the whole row fits even on the folded screen (≈450 pt); hide-keyboard on the right.
     func makeKeyRow() -> UIView {
-        let scroll = UIScrollView(); scroll.showsHorizontalScrollIndicator = false; scroll.alwaysBounceHorizontal = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false; scroll.delaysContentTouches = false
-        let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 6; stack.distribution = .fill; stack.alignment = .center
+        let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 4; stack.distribution = .fillEqually
+        stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-            // fill the width when there's room
-            stack.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor),
-        ])
-        func button(_ title: String, _ action: @escaping () -> Void) -> UIButton {
-            var c = UIButton.Configuration.gray(); c.title = title; c.cornerStyle = .medium
+        func button(_ title: String?, image: String? = nil, _ action: @escaping () -> Void) -> UIButton {
+            var c = UIButton.Configuration.gray(); c.cornerStyle = .medium
+            c.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2)
             c.titleLineBreakMode = .byClipping
-            c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+            if let title {
+                var a = AttributedString(title); a.font = .systemFont(ofSize: title.count > 1 ? 15 : 17, weight: .regular); c.attributedTitle = a
+            }
+            if let image { c.image = UIImage(systemName: image, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15)) }
             let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
-            b.titleLabel?.numberOfLines = 1
-            b.setContentCompressionResistancePriority(.required, for: .horizontal)
-            b.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            b.titleLabel?.numberOfLines = 1; b.titleLabel?.adjustsFontSizeToFitWidth = true; b.titleLabel?.minimumScaleFactor = 0.7
             stack.addArrangedSubview(b); return b
         }
-        let hide = button("") { [weak self] in self?.onDone?() }
-        var hc = hide.configuration ?? .gray(); hc.title = nil; hc.image = UIImage(systemName: "keyboard.chevron.compact.down"); hide.configuration = hc
-        hide.accessibilityLabel = "Hide keyboard"
         _ = button("esc") { [weak self] in self?.press(41, extra: 0) }
         _ = button("tab") { [weak self] in self?.press(43, extra: 0) }
         for (title, flag) in [("⌘", UInt32(0x100000)), ("⌥", 0x80000), ("⌃", 0x40000)] {
@@ -114,8 +102,9 @@ final class SoftKeyboardView: UIView, UIKeyInput {
         _ = button("↑") { [weak self] in self?.press(82, extra: 0) }
         _ = button("↓") { [weak self] in self?.press(81, extra: 0) }
         _ = button("→") { [weak self] in self?.press(79, extra: 0) }
-        _ = button("Done") { [weak self] in self?.onDone?() }
-        return scroll
+        let hide = button(nil, image: "keyboard.chevron.compact.down") { [weak self] in self?.onDone?() }
+        hide.accessibilityLabel = "Hide keyboard"
+        return stack
     }
     private func refreshSticky() {
         for (flag, bs) in stickyButtons {
