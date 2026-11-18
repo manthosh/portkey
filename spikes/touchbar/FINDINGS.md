@@ -19,3 +19,11 @@
   (during the run `CGGetActiveDisplayList` returned 0 — displays asleep — which alone can stop all frames), and
   Sidecar's `SLSDisplayStreamSidecarTouchBar` (signature unknown).
 - Timebox spent; parked. Menu commands from Accessibility cover the "per-app controls" need without private API.
+
+## Final try (2026-11-18, evening)
+
+- Run as a child of Portkey Host (Screen Recording granted), Dell awake (`CGGetActiveDisplayList` = 1, not asleep):
+  `SLSDFRDisplayStreamCreate(0|14, …)` and `DFRTouchBarCreateDisplayStream(tb, 0, …)` still deliver **zero**
+  callbacks after `CGDisplayStreamStart`. Closed: on macOS 27 the virtual Touch Bar's pixels aren't reachable through
+  any display-stream API. Only Sidecar's `SLSDisplayStreamSidecarTouchBar` (unknown signature) remains, not worth
+  guessing at. The menu-command panel stays the per-app solution.

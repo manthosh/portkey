@@ -364,7 +364,37 @@ final class PhoneSession {
         Task { @MainActor in await self.startCapture(r) }
     }
 
+    // TCP retransmits for this app (nettop), logged every 30 s: tells whether QUIC would help on this path. TCP only
+    // hurts when segments are retransmitted (every frame behind a lost one waits); ~0 retransmits = QUIC buys nothing
+    private var tickCount = 0
+    private var lastTCP: (out: Int, retx: Int)?
+    private func logRetransmits() {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
+            p.arguments = ["-P", "-L", "1", "-n", "-x", "-p", "\(pid)", "-J", "bytes_out,re-tx"]
+            let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+            // header ",bytes_out,re-tx," then "Portkey Host.<pid>,<out>,<retx>,"
+            guard let line = String(decoding: data, as: UTF8.self).split(separator: "\n").last(where: { $0.contains(".\(pid),") }) else { return }
+            let f = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 3, let out = Int(f[1]), let retx = Int(f[2]) else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let l = self.lastTCP, out > l.out {
+                    let dOut = out - l.out, dRe = max(0, retx - l.retx)
+                    HostLog.write(String(format: "tcp: %d KB sent, %d KB retransmitted (%.2f%%) in the last 30 s",
+                                         dOut / 1024, dRe / 1024, Double(dRe) * 100 / Double(dOut)))
+                }
+                self.lastTCP = (out, retx)
+            }
+        }
+    }
+
     private func tick() {
+        tickCount += 1
+        if tickCount % 15 == 1 { logRetransmits() }
         var w = ByteWriter(); w.u64(monotonicNanos()); transport.send(Framing.encode(.ping, w.data))
         stateLock.lock()
         let silentFor = Double(monotonicNanos() - lastHeard) / 1e9
