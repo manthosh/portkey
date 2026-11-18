@@ -207,7 +207,8 @@ up and the picture falls seconds behind; it looks like input is broken. What wor
 
 **QUIC?** The old `NWConnectionGroup` multi-stream API fails on macOS 27. The newer Swift API (`NetworkListener` +
 `NetworkConnection<QUIC>`, `openStream` / `inboundStreams`, `conn.datagrams`) works. It's only worth it if you
-measure real TCP retransmits on your path. If you do switch, send one unidirectional stream per video frame, so a lost
+measure real TCP retransmits on your path: `nettop -P -L 1 -n -x -p <host pid> -J bytes_out,re-tx` gives this
+process's bytes sent and retransmitted; log the difference every 30 s during sessions. If you do switch, send one unidirectional stream per video frame, so a lost
 packet delays only its own frame.
 
 ## 7. Input on the phone (the long tail)
@@ -286,6 +287,9 @@ When a hardware touchpad isn't around, the glass becomes the touchpad:
   4 = ⌃, 8 = no ⌘), skips the Apple and app menus, Window and Help, and anything already on the fixed row, and sends
   up to 16 to the phone. A tap sends back an id; the host runs `AXUIElementPerformAction(item, kAXPressAction)`, so no
   keys are involved and it works in every app. Number each list with a generation so a stale tap is ignored.
+- **Let people choose.** A settings screen to show or hide the bar and the panel, reorder or remove shortcuts, add
+  extras (Show Desktop, screenshot area, close window, find, new tab, emoji picker) and define their own key
+  combination with a name.
 - **Pan mode** (zoomed in on the small folded screen): a three-finger tap toggles it; in pan mode a two-finger drag
   moves the view instead of scrolling the Mac. Two-finger double-tap won't do: two-finger tap is already right-click.
 
@@ -296,7 +300,7 @@ When a hardware touchpad isn't around, the glass becomes the touchpad:
 - When the iOS keyboard covers the bottom half, put your extra-keys row in the bottom screen yourself instead of as an
   `inputAccessoryView`, which otherwise floats over the hinge.
 
-## 8. The Touch Bar (tried, parked)
+## 8. The Touch Bar (tried, dead end)
 
 The idea was to show each app's own Touch Bar on the phone. On a Mac without a Touch Bar:
 
@@ -306,8 +310,9 @@ The idea was to show each app's own Touch Bar on the phone. On a Mac without a T
 - **Getting its pixels failed.** `DFRTouchBarCreateDisplayStream` returns a `CGDisplayStream`, but it never delivered a
   frame (CGDisplayStream has been obsolete since macOS 15). The touch bar's `_handle` is a WindowServer DFR handle,
   not a display ID, so ScreenCaptureKit can't see it.
-- Untested leads: SkyLight's `SLSDFRDisplayStreamCreate` from a process that has Screen Recording and while the Mac's
-  displays are awake, and Sidecar's `SLSDisplayStreamSidecarTouchBar`.
+- SkyLight's `SLSDFRDisplayStreamCreate` fails the same way, even run from a process with Screen Recording while the
+  displays are awake: a stream object, zero frames. Only Sidecar's `SLSDisplayStreamSidecarTouchBar` (unknown
+  signature) is left untried.
 - Fewer apps maintain Touch Bar layouts anyway. The menu commands above give per-app controls for every app without
   private API, so that's what we shipped.
 
