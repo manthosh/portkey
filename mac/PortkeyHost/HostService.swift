@@ -96,6 +96,7 @@ final class PhoneSession {
     private let helper = DisplayHelperClient()
     private var capture: CaptureEncoder?
     private let injector = InputInjector()
+    private let menus = MenuReader()
     private let awdl = AWDLControl()
     private var activity: NSObjectProtocol?
     private var statsTimer: Timer?
@@ -165,6 +166,8 @@ final class PhoneSession {
             Task { @MainActor in self.capture?.requestKeyframe() }
         case .requestSize:
             if let r = try? JSONDecoder().decode(SizeRequest.self, from: p) { Task { @MainActor in self.requestSize(r) } }
+        case .menuPress:
+            if let m = try? JSONDecoder().decode(MenuPress.self, from: p) { Task { @MainActor in if self.authenticated { self.menus.press(m) } } }
         case .jitterReport:
             stateLock.lock(); phoneReport = String(data: p, encoding: .utf8) ?? ""; stateLock.unlock()
         default: break
@@ -257,6 +260,7 @@ final class PhoneSession {
         injector.displayID = r.displayID
         if live {
             // already streaming (the lock screen): switch the picture over to the new display in this session
+            menus.refresh()
             Task { @MainActor in
                 await self.startCapture(r)
                 if let p = self.pendingSize { self.pendingSize = nil; self.requestSize(p) }
@@ -269,6 +273,8 @@ final class PhoneSession {
                                                                    reason: "Portkey session")
             let awdlOff = service.awdlOffDuringSession && self.awdl.disableForSession()
             self.live = true
+            self.menus.onUpdate = { [transport] m in transport.send(Framing.encode(.menuShortcuts, (try? JSONEncoder().encode(m)) ?? Data())) }
+            self.menus.start()
             HostLog.write("streaming (AWDL \(awdlOff ? "off" : "unchanged"))")
             service.sessionLive(self.deviceName)
             self.statsTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
@@ -399,6 +405,7 @@ final class PhoneSession {
         ended = true
         statsTimer?.invalidate()
         injector.releaseAll()
+        menus.stop()
         capture?.stop(); capture = nil
         helper.stop()
         awdl.restore()

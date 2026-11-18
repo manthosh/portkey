@@ -42,7 +42,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     var softKeyboardVisible: Bool { softKeyboard.isFirstResponder }
     var onSoftKeyboardChange: ((Bool) -> Void)?
     func showSoftKeyboard(_ show: Bool) {
-        if show { _ = softKeyboard.becomeFirstResponder() } else { _ = softKeyboard.resignFirstResponder(); claimKeyboard() }
+        if show { panelShown = false; _ = softKeyboard.becomeFirstResponder() } else { _ = softKeyboard.resignFirstResponder(); claimKeyboard() }
         onSoftKeyboardChange?(show)
     }
     var videoSize: () -> CGSize = { .zero }
@@ -205,6 +205,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
             padView.isHidden = true
         }
         CATransaction.commit()
+        layoutPanel()
         softKeyboard.useAccessory = !isSplit
         // iOS drops the keyboard's accessory row when the window changes size with the keyboard up (fold/unfold,
         // rotation); reload it so the key row comes back
@@ -291,6 +292,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         return t.majorRadius < 16
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if panelShown { setPanel(false) }
         if touchMode {
             for t in touches where t.type == .direct && (isTouchpadClick(t) || isStrayTouchpadTap(t)) { pointerTouches.insert(ObjectIdentifier(t)) }
             // iOS can swallow touches (e.g. its own 3-finger editing gesture) without an ended/cancelled callback;
@@ -434,30 +436,133 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     }
 
     // MARK: shortcut bar (half-fold) — Touch Bar-style buttons for the Mac's everyday shortcuts
-    private lazy var shortcutBar: UIView = {
+    private lazy var shortcutBar: UIView = makeShortcutStack(labels: true, keys: false)
+    /// the fixed shortcuts; `labels` adds a caption under each icon, `keys` adds a button that opens the keyboard
+    private func makeShortcutStack(labels: Bool, keys: Bool) -> UIStackView {
         let stack = UIStackView(); stack.axis = .horizontal; stack.distribution = .fillEqually; stack.spacing = 6
-        let items: [(String, String, () -> Void)] = [
-            ("magnifyingglass", "Spotlight", { [weak self] in self?.combo(49, 0x100000) }),
-            ("square.stack", "App switcher", { [weak self] in self?.appSwitcherTap() }),
-            ("rectangle.3.group", "Mission Control", { [weak self] in self?.combo(126, 0x40000) }),
-            ("chevron.left.2", "Previous Space", { [weak self] in self?.combo(123, 0x40000) }),
-            ("chevron.right.2", "Next Space", { [weak self] in self?.combo(124, 0x40000) }),
-            ("doc.on.doc", "Copy", { [weak self] in self?.combo(8, 0x100000) }),
-            ("doc.on.clipboard", "Paste", { [weak self] in self?.combo(9, 0x100000) }),
-            ("arrow.uturn.backward", "Undo", { [weak self] in self?.combo(6, 0x100000) }),
+        var items: [(String, String, String, () -> Void)] = [
+            ("magnifyingglass", "Spotlight", "Spotlight", { [weak self] in self?.combo(49, 0x100000) }),
+            ("square.stack", "Apps", "App switcher", { [weak self] in self?.appSwitcherTap() }),
+            ("rectangle.3.group", "Mission", "Mission Control", { [weak self] in self?.combo(126, 0x40000) }),
+            ("chevron.left.2", "Space", "Previous Space", { [weak self] in self?.combo(123, 0x40000) }),
+            ("chevron.right.2", "Space", "Next Space", { [weak self] in self?.combo(124, 0x40000) }),
+            ("doc.on.doc", "Copy", "Copy", { [weak self] in self?.combo(8, 0x100000) }),
+            ("doc.on.clipboard", "Paste", "Paste", { [weak self] in self?.combo(9, 0x100000) }),
+            ("arrow.uturn.backward", "Undo", "Undo", { [weak self] in self?.combo(6, 0x100000) }),
         ]
-        for (symbol, label, action) in items {
+        if keys { items.append(("keyboard", "Keys", "Keyboard", { [weak self] in self?.setPanel(false); self?.showSoftKeyboard(true) })) }
+        for (symbol, caption, label, action) in items {
             var c = UIButton.Configuration.gray(); c.cornerStyle = .large
-            c.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+            c.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: labels ? 18 : 17, weight: .medium))
+            if labels {
+                var t = AttributedString(caption); t.font = .systemFont(ofSize: 10); c.attributedTitle = t
+                c.imagePlacement = .top; c.imagePadding = 3
+            }
+            c.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
             c.baseForegroundColor = .white
-            c.background.backgroundColor = UIColor(white: 1, alpha: 0.12)
-            let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+            c.background.backgroundColor = symbol == "keyboard" ? .systemBlue : UIColor(white: 1, alpha: 0.12)
+            let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in action(); self?.panelTouched() })
             b.accessibilityLabel = label
             stack.addArrangedSubview(b)
         }
         stack.isHidden = true
         return stack
+    }
+
+    // MARK: floating shortcut panel (everything but half-fold): a grabber at the bottom edge opens it; it holds the
+    // front app's menu commands (from the Mac) above the fixed shortcuts, and hides itself after a few idle seconds
+    var onMenuPress: ((Int) -> Void)?
+    var menu: MenuShortcuts? { didSet { if menu != oldValue { rebuildMenuRow() } } }
+    private var panelShown = false
+    private var panelTimer: Timer?
+    private lazy var grabber: UIButton = {
+        var c = UIButton.Configuration.plain()
+        c.image = UIImage(systemName: "chevron.compact.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold))
+        c.baseForegroundColor = UIColor(white: 1, alpha: 0.75)
+        c.background.backgroundColor = UIColor(white: 0.12, alpha: 0.7); c.cornerStyle = .capsule
+        let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.setPanel(!(self?.panelShown ?? false)) })
+        b.accessibilityLabel = "Shortcuts"
+        let swipe = UIPanGestureRecognizer(target: self, action: #selector(grabberSwiped(_:)))
+        b.addGestureRecognizer(swipe)
+        return b
     }()
+    @objc private func grabberSwiped(_ g: UIPanGestureRecognizer) {
+        if g.state == .changed, g.translation(in: self).y < -16, !panelShown { setPanel(true) }
+    }
+    private lazy var panel: UIVisualEffectView = {
+        let v = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterialDark))
+        v.layer.cornerRadius = 22; v.layer.cornerCurve = .continuous; v.clipsToBounds = true
+        v.contentView.addSubview(menuScroll); v.contentView.addSubview(panelShortcuts)
+        v.isHidden = true
+        return v
+    }()
+    private lazy var panelShortcuts: UIStackView = { let s = makeShortcutStack(labels: false, keys: true); s.isHidden = false; return s }()
+    private let menuScroll: UIScrollView = { let v = UIScrollView(); v.showsHorizontalScrollIndicator = false; return v }()
+    private let menuStack: UIStackView = { let s = UIStackView(); s.axis = .horizontal; s.spacing = 6; s.alignment = .fill; return s }()
+    private func rebuildMenuRow() {
+        if menuStack.superview == nil {
+            menuScroll.addSubview(menuStack); menuStack.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                menuStack.leadingAnchor.constraint(equalTo: menuScroll.contentLayoutGuide.leadingAnchor),
+                menuStack.trailingAnchor.constraint(equalTo: menuScroll.contentLayoutGuide.trailingAnchor),
+                menuStack.topAnchor.constraint(equalTo: menuScroll.contentLayoutGuide.topAnchor),
+                menuStack.bottomAnchor.constraint(equalTo: menuScroll.contentLayoutGuide.bottomAnchor),
+                menuStack.heightAnchor.constraint(equalTo: menuScroll.frameLayoutGuide.heightAnchor),
+            ])
+        }
+        menuStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard let m = menu, !m.items.isEmpty else { setNeedsLayout(); return }
+        let name = UILabel(); name.text = m.app; name.font = .systemFont(ofSize: 13, weight: .semibold)
+        name.textColor = UIColor(white: 1, alpha: 0.6); name.setContentHuggingPriority(.required, for: .horizontal)
+        menuStack.addArrangedSubview(name)
+        for item in m.items {
+            var c = UIButton.Configuration.gray(); c.cornerStyle = .medium
+            var t = AttributedString(item.title); t.font = .systemFont(ofSize: 14, weight: .medium); c.attributedTitle = t
+            var k = AttributedString(item.keys); k.font = .systemFont(ofSize: 11); k.foregroundColor = UIColor(white: 1, alpha: 0.55)
+            c.attributedSubtitle = k; c.titleAlignment = .center
+            c.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12)
+            c.baseForegroundColor = .white; c.background.backgroundColor = UIColor(white: 1, alpha: 0.12)
+            let id = item.id
+            let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self?.onMenuPress?(id); self?.panelTouched()
+            })
+            b.titleLabel?.numberOfLines = 1
+            menuStack.addArrangedSubview(b)
+        }
+        menuScroll.contentOffset = .zero
+        setNeedsLayout()
+    }
+    func setPanel(_ on: Bool) {
+        panelShown = on
+        panelTimer?.invalidate()
+        if on { panelTouched() }
+        UIView.animate(withDuration: 0.18) { self.setNeedsLayout(); self.layoutIfNeeded() }
+    }
+    /// any use of the panel keeps it open a little longer
+    private func panelTouched() {
+        guard panelShown else { return }
+        panelTimer?.invalidate()
+        panelTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.setPanel(false) }
+    }
+    private func layoutPanel() {
+        let floating = !isSplit && !softKeyboard.isFirstResponder
+        if grabber.superview == nil { addSubview(grabber); addSubview(panel) }
+        bringSubviewToFront(grabber); bringSubviewToFront(panel)
+        let bottom = bounds.maxY - max(safeAreaInsets.bottom, 6)
+        grabber.frame = CGRect(x: bounds.midX - 36, y: bottom - 26, width: 72, height: 26)
+        grabber.isHidden = !floating || panelShown
+        let hasMenu = !(menu?.items.isEmpty ?? true)
+        let w = min(bounds.width - 20, 660), pad: CGFloat = 8
+        let h = pad + (hasMenu ? 44 + 6 : 0) + 50 + pad
+        panel.frame = CGRect(x: bounds.midX - w / 2, y: bottom - h - 4, width: w, height: h)
+        menuScroll.frame = CGRect(x: pad, y: pad, width: w - 2 * pad, height: 44)
+        menuScroll.isHidden = !hasMenu
+        panelShortcuts.frame = CGRect(x: pad, y: h - pad - 50, width: w - 2 * pad, height: 50)
+        panel.isHidden = !(floating && panelShown)
+        panel.alpha = panel.isHidden ? 0 : 1
+    }
+
     /// a Mac shortcut: the key with its modifier held (⌘ shortcuts get a real ⌘ press around them, like a keyboard)
     private func combo(_ key: UInt16, _ flags: UInt32) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()

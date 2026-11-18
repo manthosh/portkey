@@ -199,16 +199,6 @@ struct SessionView: View {
             .padding(.top, 6).padding(.bottom, 12)
 
             // full screen + touch controls: a small keyboard button in the corner (the half-fold layout has its own)
-            if touchMode, !split, !softKeyboard, !showControls, case .live = session.phase {
-                VStack { Spacer(); HStack { Spacer()
-                    Button { softKeyboard = true } label: {
-                        Image(systemName: "keyboard").font(.title3).frame(width: 48, height: 48)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("Keyboard").focusable(false)
-                }}
-                .padding(16)
-            }
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .onChange(of: session.phase) { _, p in
@@ -281,6 +271,7 @@ struct InputHost: UIViewRepresentable {
         v.onSoftKeyboardChange = { shown in if kb.wrappedValue != shown { kb.wrappedValue = shown } }
         v.videoSize = { [weak session] in session?.videoSize ?? .zero }
         v.dragStyle = { [weak session] in session?.dragStyle ?? (false, false) }
+        v.onMenuPress = { [weak session] id in session?.pressMenu(id) }
         let s = store
         v.settings = { (s.scrollScale, s.momentum, s.spacesSwipe, s.optionTabSwitcher, s.controlsTrigger) }
         return v
@@ -289,6 +280,7 @@ struct InputHost: UIViewRepresentable {
         v.videoSizeChanged()                       // the Mac's picture size can change (half-fold resize)
         if v.touchMode != touchMode { v.touchMode = touchMode }
         if v.softKeyboardVisible != softKeyboard { v.showSoftKeyboard(softKeyboard) }
+        if v.menu != session.menuShortcuts { v.menu = session.menuShortcuts }
     }
 }
 

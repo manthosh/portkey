@@ -18,6 +18,7 @@ public enum MessageType: UInt8, Sendable {
     case pointerButton = 31   // u8 button (0 left, 1 right), u8 down, f32 x, f32 y
     case scroll = 32          // f32 dx, f32 dy (points), u8 phase (ScrollPhase)
     case key = 33             // u16 macKeyCode, u8 down, u32 CGEventFlags bits
+    case menuPress = 34       // MenuPress (JSON): run one of the front app's menu commands
 
     // host → phone
     case videoConfig = 50     // repeated (u32 len | HEVC parameter set): VPS, SPS, PPS
@@ -28,6 +29,21 @@ public enum MessageType: UInt8, Sendable {
     case refused = 55         // UTF-8 reason (bad code, unknown device, locked, busy…); the host then closes
     case reconnect = 56       // UTF-8 reason; the host is ending this session and the phone should connect again
                               // right away (e.g. the Mac was unlocked: the lock-screen session gives way to a normal one)
+    case menuShortcuts = 57   // MenuShortcuts (JSON): the front app's menu commands, for the phone's shortcut panel
+}
+
+/// The front app's menu commands that have keyboard shortcuts (read through Accessibility on the Mac).
+public struct MenuShortcut: Codable, Sendable, Equatable {
+    public var id: Int, title: String, keys: String
+    public init(id: Int, title: String, keys: String) { self.id = id; self.title = title; self.keys = keys }
+}
+public struct MenuShortcuts: Codable, Sendable, Equatable {
+    public var app: String, generation: Int, items: [MenuShortcut]
+    public init(app: String, generation: Int, items: [MenuShortcut]) { self.app = app; self.generation = generation; self.items = items }
+}
+public struct MenuPress: Codable, Sendable {
+    public var generation: Int, id: Int
+    public init(generation: Int, id: Int) { self.generation = generation; self.id = id }
 }
 
 public enum ScrollPhase: UInt8, Sendable {

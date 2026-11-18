@@ -17,6 +17,12 @@ final class SessionController: ObservableObject {
     private(set) var dragStyle = (tapToDrag: false, lock: false)
     /// the Mac asked for a fresh session (it was unlocked during a lock-screen session)
     @Published private(set) var reconnectRequested = false
+    /// the Mac's front app and its menu commands, for the shortcut panel
+    @Published private(set) var menuShortcuts: MenuShortcuts?
+    func pressMenu(_ id: Int) {
+        guard let g = menuShortcuts?.generation else { return }
+        client?.send(Framing.encode(.menuPress, (try? JSONEncoder().encode(MenuPress(generation: g, id: id))) ?? Data()))
+    }
 
     let layer = AVSampleBufferDisplayLayer()
     private(set) var mac: SavedMac
@@ -115,6 +121,8 @@ final class SessionController: ObservableObject {
                     self.store.upsert(self.mac)
                 }
             }
+        case .menuShortcuts:
+            if let m = try? JSONDecoder().decode(MenuShortcuts.self, from: p) { Task { @MainActor in self.menuShortcuts = m } }
         case .reconnect:
             Task { @MainActor in self.reconnectRequested = true; self.client?.close() }
         case .refused:
