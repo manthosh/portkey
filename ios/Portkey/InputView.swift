@@ -8,7 +8,7 @@ import PortkeyProtocol
 ///  * keys come through `pressesBegan` (iOS Full Keyboard Access must be off)
 ///  * the keyboard's touchpad gestures are shortcuts: pinch = ⌘ + keypad ±, 3/4-finger swipe = quick ⌘←/⌘→, rotate = junk
 ///  * iOS keeps ⌘Tab and ⌘Space; ⌥Tab drives the Mac app switcher and ⌥Space opens the Mac's Spotlight instead
-final class InputView: UIView, UIPointerInteractionDelegate {
+final class InputView: UIView, UIPointerInteractionDelegate, UIScrollViewDelegate {
     var onInput: ((InputEvent) -> Void)?
     var onToggleControls: (() -> Void)?
     var onNote: ((String) -> Void)?
@@ -206,6 +206,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         }
         CATransaction.commit()
         layoutPanel()
+        layoutSwitcherBar()
         softKeyboard.useAccessory = !isSplit
         // iOS drops the keyboard's accessory row when the window changes size with the keyboard up (fold/unfold,
         // rotation); reload it so the key row comes back
@@ -245,8 +246,12 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         onInput?(.move(x: Float(cursor.x), y: Float(cursor.y)))
         follow()
     }
-    private func buttonAtCursor(_ b: UInt8, _ down: Bool) { onInput?(.button(button: b, down: down, x: Float(cursor.x), y: Float(cursor.y))) }
-    private func button(_ b: UInt8, _ down: Bool, _ p: CGPoint) { let (x, y) = norm(p); onInput?(.button(button: b, down: down, x: x, y: y)) }
+    private func buttonAtCursor(_ b: UInt8, _ down: Bool) { onInput?(.button(button: b, down: down, x: Float(cursor.x), y: Float(cursor.y))); clickedDuringSwitcher(down) }
+    private func button(_ b: UInt8, _ down: Bool, _ p: CGPoint) { let (x, y) = norm(p); onInput?(.button(button: b, down: down, x: x, y: y)); clickedDuringSwitcher(down) }
+    private func clickedDuringSwitcher(_ down: Bool) {
+        guard switcherActive, !down else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.switcherEnd(cancel: false) }
+    }
 
     // MARK: pointer
     private var lastHover: (p: CGPoint, t: CFTimeInterval)?
@@ -292,7 +297,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         return t.majorRadius < 16
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if panelShown { setPanel(false) }
+        if panelShown, !switcherActive { setPanel(false) }
         if touchMode {
             for t in touches where t.type == .direct && (isTouchpadClick(t) || isStrayTouchpadTap(t)) { pointerTouches.insert(ObjectIdentifier(t)) }
             // iOS can swallow touches (e.g. its own 3-finger editing gesture) without an ended/cancelled callback;
@@ -497,7 +502,11 @@ final class InputView: UIView, UIPointerInteractionDelegate {
         return v
     }()
     private lazy var panelShortcuts: UIStackView = { let s = makeShortcutStack(labels: false, keys: true); s.isHidden = false; return s }()
-    private let menuScroll: UIScrollView = { let v = UIScrollView(); v.showsHorizontalScrollIndicator = false; return v }()
+    private lazy var menuScroll: UIScrollView = { let v = UIScrollView(); v.showsHorizontalScrollIndicator = false; v.delegate = self; return v }()
+    // scrolling the commands row holds the panel open; the idle timer restarts once it settles
+    func scrollViewWillBeginDragging(_ s: UIScrollView) { panelTimer?.invalidate() }
+    func scrollViewDidEndDragging(_ s: UIScrollView, willDecelerate d: Bool) { if !d { panelTouched() } }
+    func scrollViewDidEndDecelerating(_ s: UIScrollView) { panelTouched() }
     private let menuStack: UIStackView = { let s = UIStackView(); s.axis = .horizontal; s.spacing = 6; s.alignment = .fill; return s }()
     private func rebuildMenuRow() {
         if menuStack.superview == nil {
@@ -543,6 +552,7 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     private func panelTouched() {
         guard panelShown else { return }
         panelTimer?.invalidate()
+        if switcherActive || menuScroll.isDragging || menuScroll.isDecelerating { return }
         panelTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.setPanel(false) }
     }
     private func layoutPanel() {
@@ -573,16 +583,61 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     }
     /// App switcher: first tap holds ⌘ and presses Tab (switcher opens on the next app), each further tap moves on
     /// one app; ⌘ is let go 1.2 s after the last tap, which switches — like holding ⌘ and tapping Tab
-    private var switcherTimer: Timer?
+    /// App switcher: the first tap holds ⌘ and presses Tab, and the switcher stays open with a small bar:
+    /// ← / → move, Switch picks, Cancel closes. Clicking an app in the switcher also picks it.
+    private var switcherActive = false
     private func appSwitcherTap() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if switcherTimer == nil { onInput?(.key(code: 55, down: true, flags: 0x100000)) }
-        onInput?(.key(code: 48, down: true, flags: 0x100000)); onInput?(.key(code: 48, down: false, flags: 0x100000))
-        switcherTimer?.invalidate()
-        switcherTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
-            self?.switcherTimer = nil
-            self?.onInput?(.key(code: 55, down: false, flags: 0))
+        if !switcherActive {
+            switcherActive = true
+            onInput?(.key(code: 55, down: true, flags: 0x100000))
+            panelTimer?.invalidate()
+            setNeedsLayout()
         }
+        switcherStep(forward: true)
+    }
+    private func switcherStep(forward: Bool) {
+        let f: UInt32 = forward ? 0x100000 : 0x120000                     // ⌘Tab / ⌘⇧Tab
+        onInput?(.key(code: 48, down: true, flags: f)); onInput?(.key(code: 48, down: false, flags: f))
+    }
+    private func switcherEnd(cancel: Bool) {
+        guard switcherActive else { return }
+        switcherActive = false
+        if cancel { onInput?(.key(code: 53, down: true, flags: 0x100000)); onInput?(.key(code: 53, down: false, flags: 0x100000)) }
+        onInput?(.key(code: 55, down: false, flags: 0))
+        panelTouched()
+        setNeedsLayout()
+    }
+    private lazy var switcherBar: UIStackView = {
+        let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 8; stack.distribution = .fillEqually
+        let items: [(String?, String?, UIColor, () -> Void)] = [
+            ("chevron.left", nil, UIColor(white: 1, alpha: 0.16), { [weak self] in self?.switcherStep(forward: false) }),
+            ("chevron.right", nil, UIColor(white: 1, alpha: 0.16), { [weak self] in self?.switcherStep(forward: true) }),
+            (nil, "Switch", .systemBlue, { [weak self] in self?.switcherEnd(cancel: false) }),
+            (nil, "Cancel", UIColor(white: 1, alpha: 0.16), { [weak self] in self?.switcherEnd(cancel: true) }),
+        ]
+        for (symbol, title, bg, action) in items {
+            var c = UIButton.Configuration.filled(); c.cornerStyle = .large; c.baseBackgroundColor = bg; c.baseForegroundColor = .white
+            if let symbol { c.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)) }
+            if let title { var t = AttributedString(title); t.font = .systemFont(ofSize: 15, weight: .semibold); c.attributedTitle = t }
+            let b = UIButton(configuration: c, primaryAction: UIAction { _ in UIImpactFeedbackGenerator(style: .light).impactOccurred(); action() })
+            b.accessibilityLabel = title ?? (symbol == "chevron.left" ? "Previous app" : "Next app")
+            stack.addArrangedSubview(b)
+        }
+        stack.isHidden = true
+        return stack
+    }()
+    private func layoutSwitcherBar() {
+        if switcherBar.superview == nil { addSubview(switcherBar) }
+        bringSubviewToFront(switcherBar)
+        switcherBar.isHidden = !switcherActive
+        guard switcherActive else { return }
+        let w = min(bounds.width - 28, 420)
+        let y: CGFloat
+        if isSplit { y = bounds.midY + 12 }                                          // over the half-fold bar
+        else if panelShown && !panel.isHidden { y = panel.frame.minY - 60 }
+        else { y = bounds.maxY - max(safeAreaInsets.bottom, 6) - 90 }
+        switcherBar.frame = CGRect(x: bounds.midX - w / 2, y: y, width: w, height: 52)
     }
 
     // MARK: pan mode — while zoomed in touch mode, two-finger drags move the view instead of scrolling the Mac
