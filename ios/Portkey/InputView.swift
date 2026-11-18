@@ -184,15 +184,23 @@ final class InputView: UIView, UIPointerInteractionDelegate {
                 inlineKeyRow.frame = CGRect(x: (bounds.width - rowW) / 2, y: rowY, width: rowW, height: 40)
                 inlineKeyRow.isHidden = false
                 padView.isHidden = true
+                shortcutBar.isHidden = true
             } else {
                 inlineKeyRow.isHidden = true
                 clipLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hinge - 4)
                 let bottomInset = max(safeAreaInsets.bottom, 12)
-                padView.frame = CGRect(x: 14, y: hinge + 14, width: bounds.width - 28, height: bounds.maxY - hinge - 14 - bottomInset - 56)
+                // shortcut bar across the top of the bottom half; the touchpad gets the rest
+                if shortcutBar.superview == nil { addSubview(shortcutBar) }
+                let barW = min(bounds.width - 28, 560)
+                shortcutBar.frame = CGRect(x: (bounds.width - barW) / 2, y: hinge + 12, width: barW, height: 52)
+                shortcutBar.isHidden = false
+                let padTop = shortcutBar.frame.maxY + 10
+                padView.frame = CGRect(x: 14, y: padTop, width: bounds.width - 28, height: bounds.maxY - padTop - bottomInset - 56)
                 padView.isHidden = false
             }
         } else {
             inlineKeyRow.isHidden = true
+            shortcutBar.isHidden = true
             clipLayer.frame = keyboardTop.map { CGRect(x: 0, y: 0, width: bounds.width, height: max($0 - 4, 100)) } ?? bounds
             padView.isHidden = true
         }
@@ -423,6 +431,53 @@ final class InputView: UIView, UIPointerInteractionDelegate {
     private func tapDragCancel() {
         tapDragTimer?.invalidate()
         if tapDrag != .idle { tapDrag = .idle; buttonAtCursor(0, false) }
+    }
+
+    // MARK: shortcut bar (half-fold) — Touch Bar-style buttons for the Mac's everyday shortcuts
+    private lazy var shortcutBar: UIView = {
+        let stack = UIStackView(); stack.axis = .horizontal; stack.distribution = .fillEqually; stack.spacing = 6
+        let items: [(String, String, () -> Void)] = [
+            ("magnifyingglass", "Spotlight", { [weak self] in self?.combo(49, 0x100000) }),
+            ("square.stack", "App switcher", { [weak self] in self?.appSwitcherTap() }),
+            ("rectangle.3.group", "Mission Control", { [weak self] in self?.combo(126, 0x40000) }),
+            ("chevron.left.2", "Previous Space", { [weak self] in self?.combo(123, 0x40000) }),
+            ("chevron.right.2", "Next Space", { [weak self] in self?.combo(124, 0x40000) }),
+            ("doc.on.doc", "Copy", { [weak self] in self?.combo(8, 0x100000) }),
+            ("doc.on.clipboard", "Paste", { [weak self] in self?.combo(9, 0x100000) }),
+            ("arrow.uturn.backward", "Undo", { [weak self] in self?.combo(6, 0x100000) }),
+        ]
+        for (symbol, label, action) in items {
+            var c = UIButton.Configuration.gray(); c.cornerStyle = .large
+            c.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+            c.baseForegroundColor = .white
+            c.background.backgroundColor = UIColor(white: 1, alpha: 0.12)
+            let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+            b.accessibilityLabel = label
+            stack.addArrangedSubview(b)
+        }
+        stack.isHidden = true
+        return stack
+    }()
+    /// a Mac shortcut: the key with its modifier held (⌘ shortcuts get a real ⌘ press around them, like a keyboard)
+    private func combo(_ key: UInt16, _ flags: UInt32) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let cmd = flags & 0x100000 != 0
+        if cmd { onInput?(.key(code: 55, down: true, flags: 0x100000)) }
+        onInput?(.key(code: key, down: true, flags: flags)); onInput?(.key(code: key, down: false, flags: flags))
+        if cmd { onInput?(.key(code: 55, down: false, flags: 0)) }
+    }
+    /// App switcher: first tap holds ⌘ and presses Tab (switcher opens on the next app), each further tap moves on
+    /// one app; ⌘ is let go 1.2 s after the last tap, which switches — like holding ⌘ and tapping Tab
+    private var switcherTimer: Timer?
+    private func appSwitcherTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if switcherTimer == nil { onInput?(.key(code: 55, down: true, flags: 0x100000)) }
+        onInput?(.key(code: 48, down: true, flags: 0x100000)); onInput?(.key(code: 48, down: false, flags: 0x100000))
+        switcherTimer?.invalidate()
+        switcherTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
+            self?.switcherTimer = nil
+            self?.onInput?(.key(code: 55, down: false, flags: 0))
+        }
     }
 
     // MARK: pan mode — while zoomed in touch mode, two-finger drags move the view instead of scrolling the Mac
