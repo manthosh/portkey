@@ -117,6 +117,9 @@ final class PhoneSession {
     // they arrive; if the oldest unacked frame is too old the link is backed up, so frames are skipped (then a keyframe
     // restarts the picture) and the bitrate is lowered every tick until it fits; it climbs back while the link is clear
     nonisolated(unsafe) private var droppedFrames = 0
+    nonisolated(unsafe) private var rawLatencies: [Double] = []           // capture → ack, no RTT correction
+    nonisolated(unsafe) private var graceUntil: UInt64 = 0                // startup: the first keyframe is big
+    nonisolated(unsafe) private var lastForcedKey: UInt64 = 0
     nonisolated(unsafe) private var skipping = false
     private var bitrate = 4_000_000          // start low and climb (×1.2 per 2 s): a fast start on a slow link queues seconds of video
     private var recentP50: [Double] = []
@@ -153,6 +156,7 @@ final class PhoneSession {
                 stateLock.lock()
                 if let c = captureTimes.removeValue(forKey: id) {
                     latencies.append(Double(monotonicNanos() - c) / 1e6 - (rttMs.isNaN ? 0 : rttMs / 2))
+                    rawLatencies.append(Double(monotonicNanos() - c) / 1e6)
                 }
                 // frames arrive in order: anything older than an acked frame will never be acked (the phone skips
                 // acks for frames it couldn't use), so it mustn't count as backlog
@@ -297,19 +301,23 @@ final class PhoneSession {
         let enc = CaptureEncoder(displayID: r.displayID, pixelsWide: r.pixelsWide, pixelsHigh: r.pixelsHigh)
         enc.onConfig = { [transport] cfg in transport.send(Framing.encode(.videoConfig, cfg)) }
         enc.bitrate = bitrate
+        graceUntil = monotonicNanos() + 3_000_000_000
         enc.onFrame = { [weak self, transport, weak enc] h, nal in
             guard let self else { return }
             self.stateLock.lock()
             let now = monotonicNanos()
             let oldest = self.captureTimes.values.min()
-            let backedUp = oldest.map { now &- $0 > 250_000_000 } ?? false
+            let limit: UInt64 = now < self.graceUntil ? 1_500_000_000 : 400_000_000
+            let backedUp = oldest.map { now &- $0 > limit } ?? false
             if backedUp || (self.skipping && !h.isKeyframe) {
                 // don't add to the pile; once it drains, restart from a keyframe (the phone can't decode across a gap)
                 if !self.skipping { self.skipping = true }
                 self.droppedFrames += 1
                 let drained = !backedUp
                 self.stateLock.unlock()
-                if drained { enc?.requestKeyframe() }
+                // restart from a keyframe, but at most one every 2 s: each keyframe is big and a burst of them
+                // backs the link up again
+                if drained, now &- self.lastForcedKey > 2_000_000_000 { self.lastForcedKey = now; enc?.requestKeyframe() }
                 return
             }
             self.skipping = false
@@ -366,12 +374,17 @@ final class PhoneSession {
         }
         stateLock.lock()
         let lat = latencies.sorted(); latencies = []
+        let raw = rawLatencies.sorted(); rawLatencies = []
+        let inGrace = monotonicNanos() < graceUntil
         let fps = Double(sentFrames) / 2, mbps = Double(sentBytes) * 8 / 2e6; sentFrames = 0; sentBytes = 0
         let rtt = rttMs, report = phoneReport
         stateLock.unlock()
         let p50 = lat.isEmpty ? Double.nan : lat[lat.count / 2], p95 = lat.isEmpty ? Double.nan : lat[min(lat.count - 1, lat.count * 95 / 100)]
         stateLock.lock(); let dropped = droppedFrames; droppedFrames = 0; stateLock.unlock()
-        adaptBitrate(dropped: dropped, p50: p50, p95: p95)
+        if !inGrace {
+            adaptBitrate(dropped: dropped, p50: raw.isEmpty ? .nan : raw[raw.count / 2],
+                         p95: raw.isEmpty ? .nan : raw[min(raw.count - 1, raw.count * 95 / 100)])
+        }
         let encode = (capture?.drainEncodeStats() ?? []).sorted()
         let e50 = encode.isEmpty ? Double.nan : encode[encode.count / 2]
         service?.sessionStats(String(format: "%.0f fps · %.1f of %.1f Mb/s · RTT %.0f ms · latency %.0f / %.0f ms · encode %.0f ms",
@@ -381,16 +394,17 @@ final class PhoneSession {
     /// lower the bitrate fast when frames had to be skipped or latency climbs; raise it slowly while the link keeps up
     private func adaptBitrate(dropped: Int, p50: Double, p95: Double) {
         let before = bitrate
-        // judge delay against this path's own floor (5G + Tailscale sits at 130–160 ms when it's fine; home Wi-Fi at
-        // 10–20 ms): the floor is the lowest recent p50, creeping up 2 ms a tick so a changed path is relearned
-        // floor = lowest p50 over the last ~30 s; negative readings (RTT correction gone wrong while queues were
-        // full) are ignored, they pinned the floor at 0 and kept the bitrate at the minimum all session
+        // judge capture→ack delay against this path's own normal (5G/guest Wi-Fi + Tailscale ≈ 130–160 ms when
+        // fine, home Wi-Fi ≈ 15 ms): the 25th percentile of the last ~30 s of p50s, so one lucky reading can't drag
+        // the normal down and pin the bitrate at the minimum
         if !p50.isNaN, p50 > 0 { recentP50.append(p50); if recentP50.count > 15 { recentP50.removeFirst() } }
-        let floor = recentP50.min() ?? 0
-        if dropped > 0 || (!p50.isNaN && p50 > floor + 80) {
+        let sortedP50 = recentP50.sorted()
+        let floor = sortedP50.isEmpty ? 0 : sortedP50[sortedP50.count / 4]
+        let slack = max(80, floor * 0.5)
+        if dropped > 3 || (!p50.isNaN && p50 > floor + slack) {
             bitrate = max(Self.minBitrate, bitrate * 3 / 5)
-        } else if !p95.isNaN && p95 < floor + 40 {
-            bitrate = min(Self.maxBitrate, bitrate * 6 / 5)
+        } else if !p95.isNaN && p95 < floor + slack / 2 && dropped == 0 {
+            bitrate = min(Self.maxBitrate, bitrate * 13 / 10)
         }
         if bitrate != before {
             capture?.bitrate = bitrate
