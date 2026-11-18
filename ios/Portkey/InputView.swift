@@ -454,6 +454,7 @@ final class InputView: UIView, UIPointerInteractionDelegate, UIScrollViewDelegat
             ("doc.on.doc", "Copy", "Copy", { [weak self] in self?.combo(8, 0x100000) }),
             ("doc.on.clipboard", "Paste", "Paste", { [weak self] in self?.combo(9, 0x100000) }),
             ("arrow.uturn.backward", "Undo", "Undo", { [weak self] in self?.combo(6, 0x100000) }),
+            ("lock", "Lock", "Lock screen", { [weak self] in self?.combo(12, 0x140000) }),      // ⌃⌘Q
         ]
         if keys { items.append(("keyboard", "Keys", "Keyboard", { [weak self] in self?.setPanel(false); self?.showSoftKeyboard(true) })) }
         for (symbol, caption, label, action) in items {
