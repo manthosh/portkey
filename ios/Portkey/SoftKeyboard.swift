@@ -65,8 +65,10 @@ final class SoftKeyboardView: UIView, UIKeyInput {
         let bar = UIInputView(frame: CGRect(x: 0, y: 0, width: 0, height: 48), inputViewStyle: .keyboard)
         let row = makeKeyRow(); bar.addSubview(row)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
+            row.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
+            row.leadingAnchor.constraint(greaterThanOrEqualTo: bar.layoutMarginsGuide.leadingAnchor),
+            row.widthAnchor.constraint(lessThanOrEqualToConstant: Self.rowMaxWidth),
+            { let c = row.widthAnchor.constraint(equalTo: bar.layoutMarginsGuide.widthAnchor); c.priority = .defaultHigh; return c }(),
             row.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             row.heightAnchor.constraint(equalToConstant: 40),
         ])
@@ -74,6 +76,7 @@ final class SoftKeyboardView: UIView, UIKeyInput {
     }()
     /// a row of the extra keys; can be made more than once (all copies share the sticky modifiers).
     /// Equal-width compact keys so the whole row fits even on the folded screen (≈450 pt); hide-keyboard on the right.
+    static let rowMaxWidth: CGFloat = 520
     func makeKeyRow() -> UIView {
         let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 4; stack.distribution = .fillEqually
         stack.alignment = .fill

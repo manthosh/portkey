@@ -180,7 +180,8 @@ final class InputView: UIView, UIPointerInteractionDelegate {
                 // half becomes the touchpad (touch mode reads fingers anywhere)
                 if inlineKeyRow.superview == nil { addSubview(inlineKeyRow); inlineKeyRow.translatesAutoresizingMaskIntoConstraints = true }
                 let rowY = max(hinge + 6, min(kb - 50, hinge + 20))
-                inlineKeyRow.frame = CGRect(x: 10, y: rowY, width: bounds.width - 20, height: 40)
+                let rowW = min(bounds.width - 20, SoftKeyboardView.rowMaxWidth)
+                inlineKeyRow.frame = CGRect(x: (bounds.width - rowW) / 2, y: rowY, width: rowW, height: 40)
                 inlineKeyRow.isHidden = false
                 padView.isHidden = true
             } else {

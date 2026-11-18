@@ -117,8 +117,8 @@ final class PhoneSession {
     // restarts the picture) and the bitrate is lowered every tick until it fits; it climbs back while the link is clear
     nonisolated(unsafe) private var droppedFrames = 0
     nonisolated(unsafe) private var skipping = false
-    private var bitrate = 12_000_000
-    private var latencyFloor = Double.nan
+    private var bitrate = 4_000_000          // start low and climb (×1.2 per 2 s): a fast start on a slow link queues seconds of video
+    private var recentP50: [Double] = []
     private static let minBitrate = 1_200_000, maxBitrate = 20_000_000
     nonisolated(unsafe) private var lastHeard = monotonicNanos()        // any message from the phone
     private var live = false
@@ -377,8 +377,10 @@ final class PhoneSession {
         let before = bitrate
         // judge delay against this path's own floor (5G + Tailscale sits at 130–160 ms when it's fine; home Wi-Fi at
         // 10–20 ms): the floor is the lowest recent p50, creeping up 2 ms a tick so a changed path is relearned
-        if !p50.isNaN { latencyFloor = latencyFloor.isNaN ? p50 : min(p50, latencyFloor + 2) }
-        let floor = latencyFloor.isNaN ? 0 : max(latencyFloor, 0)
+        // floor = lowest p50 over the last ~30 s; negative readings (RTT correction gone wrong while queues were
+        // full) are ignored, they pinned the floor at 0 and kept the bitrate at the minimum all session
+        if !p50.isNaN, p50 > 0 { recentP50.append(p50); if recentP50.count > 15 { recentP50.removeFirst() } }
+        let floor = recentP50.min() ?? 0
         if dropped > 0 || (!p50.isNaN && p50 > floor + 80) {
             bitrate = max(Self.minBitrate, bitrate * 3 / 5)
         } else if !p95.isNaN && p95 < floor + 40 {

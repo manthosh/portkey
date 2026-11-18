@@ -26,7 +26,7 @@ final class CaptureEncoder: NSObject, SCStreamOutput, @unchecked Sendable {
 
     func requestKeyframe() { lock.lock(); forceKey = true; lock.unlock() }
     /// target bitrate (bits/s); settable live — the session lowers it when the link can't keep up
-    var bitrate = 12_000_000 { didSet { if let s = session { Self.applyBitrate(s, bitrate) } } }
+    var bitrate = 4_000_000 { didSet { if let s = session { Self.applyBitrate(s, bitrate) } } }
     private static func applyBitrate(_ enc: VTCompressionSession, _ bps: Int) {
         VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_AverageBitRate, value: bps as CFNumber)
         // hard cap: 1.5× the average over any 1 s, so a busy screen (or the lock screen's moving wallpaper) can't burst past the link
